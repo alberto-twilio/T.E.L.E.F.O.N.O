@@ -233,3 +233,22 @@ test('the region table matches gen/discovery.py', () => {
     path.join(__dirname, '..', '..')], { encoding: 'utf8' });
   assert.deepEqual(JSON.parse(out), DATA_REGIONS_BY_TIER);
 });
+
+test('recording status callback: on for new profiles, old profiles read as false, flag only when on and recordings enabled', () => {
+  assert.equal(DEFAULTS.recordingCallback, true); // default for new profiles (the form)
+  assert.ok(!buildWizardArgs(base(), opts).includes('--recording-callback')); // old profile: key missing
+  assert.ok(!buildWizardArgs({ ...base(), recordingCallback: false }, opts).includes('--recording-callback'));
+  assert.ok(buildWizardArgs({ ...base(), recordingCallback: true }, opts).includes('--recording-callback'));
+  // checkbox is hidden without the Recordings category, so a stale true must not leak into the command
+  assert.ok(!buildWizardArgs({ ...base(), categories: ['calls'], recordingCallback: true }, opts).includes('--recording-callback'));
+  assert.deepEqual(validateProfile({ ...base(), recordingCallback: true }), []);
+});
+
+test('quick test recording honours the checkbox, other kinds never send it', () => {
+  const p = { ...base(), recordingCallback: true };
+  assert.ok(buildWizardArgs(quickProfile(p, 'recording'), opts).includes('--recording-callback'));
+  assert.ok(!buildWizardArgs(quickProfile(base(), 'recording'), opts).includes('--recording-callback'));
+  for (const kind of ['call', 'conference', 'video_room']) {
+    assert.ok(!buildWizardArgs(quickProfile(p, kind), opts).includes('--recording-callback'), kind);
+  }
+});

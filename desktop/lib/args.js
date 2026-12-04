@@ -36,6 +36,7 @@ const DEFAULTS = {
   calls: '10-30',
   callDuration: '1s-3m',
   recordingsTranscriptions: '5-10',
+  recordingCallback: true, // default for NEW profiles; adds recordingStatusCallback to <Record>. Saved profiles without the key stay false
   conferences: '5-10',
   // Video: empty rooms (REST) and recorded rooms with participants (headless browser)
   videoRooms: '5-10',
@@ -202,6 +203,7 @@ const buildWizardArgs = (profile, { wizardPath, resultsPath, confirmProd = false
     ...(profile.callMix === 'completed' ? ['--call-mix', 'completed'] : []),
     '--recordings-transcriptions', String(profile.recordingsTranscriptions).trim(),
     '--conferences', String(profile.conferences).trim(),
+    ...(profile.recordingCallback === true && categoriesFor(profile).includes('recordings_transcriptions') ? ['--recording-callback'] : []),
     '--mode', 'run',
     '--results-path', resultsPath,
   ];
