@@ -105,6 +105,10 @@ python3 wizard.py \
   --confirm-prod
 ```
 
+Add `--recording-callback` to put a `recordingStatusCallback` on each recording's `<Record>` tag, so Twilio's
+Request Inspector shows a webhook request for it (the CLI flag is opt-in, so existing commands are unchanged; the wizard asks when you pick recordings, default yes).
+In the desktop app it is the "Send a recording status callback" checkbox on the profile (shown when Recordings is on), checked for new profiles; profiles saved before it existed stay unchecked.
+
 Every interactive run ends by printing the unattended command that repeats it.
 
 ## `real_call_burst.py`

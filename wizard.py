@@ -152,6 +152,9 @@ def build_arg_parser():
     p.add_argument("--call-mix", dest="call_mix", choices=["default", "completed"], default="default",
                    help="'completed' makes every call a completed one (no failed/canceled); default keeps the usual mix.")
     p.add_argument("--recordings-transcriptions", dest="recordings_transcriptions", default="5-10")
+    p.add_argument("--recording-callback", dest="recording_callback", action="store_true",
+                   help="Add recordingStatusCallback to the <Record> tag so each recording shows a webhook request in the "
+                        "Request Inspector. Off by default. Needs recordings_transcriptions in --categories.")
     p.add_argument("--conferences", default="5-10")
     p.add_argument("--video-rooms", dest="video_rooms", default="5-10",
                    help="Video rooms (REST only, no participants): fixed N, 'min-max', or 0. Default 5-10. "
@@ -355,6 +358,8 @@ def build_plan(args, unattended):
             "recordings_transcriptions": args.recordings_transcriptions if "recordings_transcriptions" in categories else "0",
             "conferences": args.conferences if "conferences" in categories else "0",
         }
+        if args.recording_callback and "recordings_transcriptions" in categories:
+            plan["recording_callback"] = True
         regions_raw = args.regions
         chosen_regions = [r for r in regions_raw.split(",") if r] if regions_raw else []
         plan["conference_regions"] = chosen_regions or None
@@ -373,6 +378,10 @@ def build_plan(args, unattended):
                 default="1s-3m")
         if "recordings_transcriptions" in categories:
             plan["recordings_transcriptions"] = ask_count_spec("Recordings/Transcriptions", default_range=(5, 10))
+            if core.spec_enabled(plan["recordings_transcriptions"]) and ask(
+                    "Send a recording status callback (Request Inspector shows a webhook per recording)? y/n",
+                    default="y").strip().lower() in ("y", "yes"):
+                plan["recording_callback"] = True
         if "conferences" in categories:
             plan["conferences"] = ask_count_spec("Conferences", default_range=(5, 10))
             picked = select_multi("Conference regions (optional)", REGIONS + ["(none)"])
@@ -422,6 +431,8 @@ def print_repro_command(sid_env, token_env, tier, plan, purchased_any, out_path,
         f"--recordings-transcriptions {plan.get('recordings_transcriptions', '0')}",
         f"--conferences {plan.get('conferences', '0')}",
     ]
+    if plan.get("recording_callback"):
+        parts.append("--recording-callback")
     if plan.get("video_rooms") not in (None, "0", 0):
         parts.append(f"--video-rooms {plan['video_rooms']}")
         if plan.get("video_room_types"):
