@@ -321,13 +321,26 @@ npm test             # arg-building, validation and runner tests (no network)
   a new profile. Profiles saved before this show no account pill until you
   save a new Auth Token on them.
 - **Credentials live in the macOS Keychain**, one item per profile (service
-  `voice-test-data-gen`). They are never written to a file, never put on a
+  `voice-test-data-gen`). They are never written to a file (except the opt-in,
+  passphrase-encrypted export below), never put on a
   command line the app launches, and the child process gets them as env vars
   only. Editing a profile with the credential fields blank keeps what's stored.
 - **Specs stay specs.** `10-30` is stored as-is and re-rolled by `gen/core.py`
   on every run, so four runs a day give four different outcomes.
 - **Every run is `wizard.py` in unattended mode.** The app builds the same
   `--sid-env/--token-env/--tier/--calls/...` command documented above, so the
+- **Moving to a new laptop (Export / Import in the sidebar).** **Export** saves
+  every profile to one JSON file (run history is not included). By default the
+  file has no secrets. Tick **Include credentials** to also carry the Keychain
+  items (Account SID/Auth Token and any Video API key): they go in as a single
+  blob encrypted with AES-256-GCM under a key derived from the passphrase you
+  type (scrypt), and no plaintext secret is written. The passphrase cannot be
+  recovered; without it the profiles still import but the credentials are lost.
+  The file is created with mode 600. **Import** keeps each profile's id (it names
+  the Keychain item), asks for the passphrase if the file has credentials (blank =
+  profiles only), and never overwrites: a profile whose id already exists, or that
+  fails validation, is skipped and listed. Imported profiles without credentials show
+  "no creds" until you enter them. Logic is in `desktop/lib/transfer.js`.
   prod caps, number discovery and generation logic are the single existing
   implementation. The app adds one flag, `--results-path`, so each run's
   results JSON lands in its own file instead of overwriting the day's file.
