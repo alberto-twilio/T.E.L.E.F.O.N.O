@@ -82,6 +82,12 @@ not for someone running it.
   `wizard.py --describe-account` (`desktop/lib/describe.js`): one read-only GET,
   prints a JSON line, exits before any generation or PROD logic. The app never
   talks to Twilio itself. A profile's Account SID is read-only once stored.
+  **Export / Import** (`lib/transfer.js`, sidebar buttons) is the one deliberate
+  exception to "secrets never in a file": credentials are opt-in per export and
+  only ever written as one AES-256-GCM blob under a scrypt key from a user
+  passphrase (min 8 chars), never plaintext, never defaulted on. Import never
+  overwrites an existing profile id or its Keychain item, and keeps ids because
+  they name the Keychain items. Don't add a plaintext-credentials export.
   Run progress is read from wizard.py's stdout (`desktop/lib/progress.js`):
   the `[plan] calls=N` lines and `[call i/n]`-style item lines printed by
   `gen/core.py`. Don't change those formats without updating that parser and

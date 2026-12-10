@@ -772,6 +772,98 @@ const selectProfile = (id) => {
   renderMain();
 };
 
+// --------------------------------------------------------- export / import
+
+const errMsg = (e) => String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+const okDialog = (title, ...body) => showDialog([h('h2', {}, title), ...body,
+  h('div', { class: 'actions' }, h('button', { class: 'primary', onClick: closeDialog }, 'OK'))]);
+
+const requestExport = () => {
+  if (!state.profiles.length) { okDialog('Nothing to export', h('p', {}, 'There are no profiles yet.')); return; }
+  const withCreds = h('input', { type: 'checkbox', id: 'export-creds' });
+  const pass = h('input', { type: 'password', id: 'export-pass', autocomplete: 'off', placeholder: 'Passphrase (8+ characters)' });
+  const pass2 = h('input', { type: 'password', id: 'export-pass2', autocomplete: 'off', placeholder: 'Repeat the passphrase' });
+  const passBox = h('div', { class: 'mt-12' },
+    pass, h('div', { class: 'mt-12' }, pass2),
+    h('div', { class: 'hint' }, 'Account SIDs, Auth Tokens and Video API keys are encrypted with this passphrase. It cannot be recovered: without it the credentials in the file are lost (the profiles still import).'));
+  const errors = h('ul', { class: 'errors', role: 'alert' });
+  const go = h('button', { class: 'primary' }, 'Export');
+  const sync = () => {
+    passBox.style.display = withCreds.checked ? '' : 'none';
+    errors.replaceChildren();
+  };
+  withCreds.addEventListener('change', sync);
+  sync();
+  go.addEventListener('click', async () => {
+    const includeCredentials = withCreds.checked;
+    if (includeCredentials && pass.value !== pass2.value) { errors.replaceChildren(h('li', {}, 'The passphrases do not match.')); return; }
+    go.disabled = true;
+    try {
+      const res = await api.exportProfiles({ includeCredentials, passphrase: includeCredentials ? pass.value : null });
+      if (!res) { go.disabled = false; return; } // save dialog cancelled
+      okDialog('Profiles exported',
+        h('p', {}, `${res.profiles} profile${res.profiles === 1 ? '' : 's'} saved to:`),
+        h('p', { class: 'mono small' }, res.path),
+        h('p', { class: 'muted' }, includeCredentials
+          ? `Credentials for ${res.credentials} profile${res.credentials === 1 ? '' : 's'} are included, encrypted. Keep the passphrase safe.`
+          : 'No credentials are in this file. Re-enter them on the other machine, or export again with credentials included.'));
+    } catch (e) {
+      go.disabled = false;
+      errors.replaceChildren(h('li', {}, errMsg(e)));
+    }
+  });
+  showDialog([
+    h('h2', {}, 'Export profiles'),
+    h('p', { class: 'muted' }, `All ${state.profiles.length} profile${state.profiles.length === 1 ? '' : 's'}: environments, regions, counts and options. Run history is not included.`),
+    h('label', { class: 'check mt-12' }, withCreds, 'Include credentials (encrypted)'),
+    passBox, errors,
+    h('div', { class: 'actions' }, h('button', { onClick: closeDialog }, 'Cancel'), go),
+  ]);
+};
+
+const requestImport = async () => {
+  let info;
+  try {
+    info = await api.inspectImport();
+  } catch (e) {
+    okDialog('Could not read the file', h('p', {}, errMsg(e)));
+    return;
+  }
+  if (!info) return; // open dialog cancelled
+  const pass = h('input', { type: 'password', id: 'import-pass', autocomplete: 'off', placeholder: 'Passphrase' });
+  const errors = h('ul', { class: 'errors', role: 'alert' });
+  const go = h('button', { class: 'primary' }, 'Import');
+  const cancel = h('button', { onClick: () => { api.cancelImport(); closeDialog(); } }, 'Cancel');
+  go.addEventListener('click', async () => {
+    go.disabled = true;
+    try {
+      const res = await api.importProfiles({ passphrase: pass.value });
+      await reload();
+      if (res.imported.length) selectProfile(res.imported[0].id);
+      const n = res.imported.length;
+      okDialog(n ? `Imported ${n} profile${n === 1 ? '' : 's'}` : 'Nothing imported',
+        res.credentialsRestored ? h('p', {}, `Credentials restored for ${res.credentialsRestored} profile${res.credentialsRestored === 1 ? '' : 's'}.`)
+          : n ? h('p', { class: 'muted' }, 'No credentials were restored. Open each profile and enter them before running.') : null,
+        res.warnings.length ? h('ul', { class: 'errors' }, res.warnings.map((w) => h('li', {}, w))) : null,
+        res.skipped.length ? h('div', {}, h('p', { class: 'muted' }, `Skipped ${res.skipped.length}:`),
+          h('ul', { class: 'small' }, res.skipped.map((s) => h('li', {}, `${s.name}: ${s.reason}`)))) : null);
+    } catch (e) {
+      go.disabled = false;
+      errors.replaceChildren(h('li', {}, errMsg(e)));
+    }
+  });
+  const d = showDialog([
+    h('h2', {}, 'Import profiles'),
+    h('p', { class: 'muted' }, `${info.profiles.length} profile${info.profiles.length === 1 ? '' : 's'} in the file${info.exportedAt ? ` (exported ${fmtTime(info.exportedAt)})` : ''}. Profiles that already exist here are skipped, never overwritten.`),
+    h('ul', { class: 'run-all-list' }, info.profiles.map((p) => h('li', {}, p.name, p.tier ? h('span', { class: `badge ${p.tier} tag` }, p.tier) : null))),
+    info.hasCredentials ? h('div', { class: 'mt-12' }, h('label', { for: 'import-pass' }, 'Passphrase'), pass,
+      h('div', { class: 'hint' }, 'This file includes encrypted credentials. Leave blank to import the profiles only.')) : null,
+    errors,
+    h('div', { class: 'actions' }, cancel, go),
+  ]);
+  d.addEventListener('cancel', () => api.cancelImport(), { once: true }); // Esc
+};
+
 const openRun = async (id) => {
   const { log } = await api.getRun(id);
   state.viewRunId = id;
@@ -823,4 +915,6 @@ $('#run-all').addEventListener('click', requestRunAll);
   state.checked = loadChecked();
   await reload();
   if (state.profiles.length) selectProfile(state.profiles[0].id);
+$('#export-profiles').addEventListener('click', requestExport);
+$('#import-profiles').addEventListener('click', requestImport);
 })();

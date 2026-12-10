@@ -43,6 +43,17 @@ const createStore = (dir) => {
     return created;
   };
 
+  // Adds a profile keeping its id (an import must, since the id names the Keychain item). Never overwrites: returns null if the id exists.
+  const addProfile = (profile) => {
+    const profiles = listProfiles();
+    if (profiles.some((p) => p.id === profile.id)) return null;
+    const now = new Date().toISOString();
+    const added = { ...profile, createdAt: profile.createdAt || now, updatedAt: now };
+    profiles.push(added);
+    writeJson(profilesFile, profiles);
+    return added;
+  };
+
   const deleteProfile = (id) => writeJson(profilesFile, listProfiles().filter((p) => p.id !== id));
 
   const getProfile = (id) => listProfiles().find((p) => p.id === id) || null;
@@ -89,7 +100,7 @@ const createStore = (dir) => {
   const readResults = (runId) => readJson(paths(runId).results, null);
 
   return {
-    listProfiles, saveProfile, deleteProfile, getProfile,
+    listProfiles, saveProfile, addProfile, deleteProfile, getProfile,
     listRuns, saveRun, deleteRuns, readLog, readResults, paths,
   };
 };

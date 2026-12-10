@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
@@ -7,6 +7,7 @@ const { createStore } = require('./lib/store');
 const keychain = require('./lib/keychain');
 const { createRunner } = require('./lib/runner');
 const { describeAccount } = require('./lib/describe');
+const transfer = require('./lib/transfer');
 const { resolveCredentialIntent } = require('./lib/credintent');
 const { TIERS, CATEGORIES, REGIONS, DATA_REGIONS_BY_TIER, dataRegionOf, consoleUrl, VIDEO_ROOM_TYPES, VIDEO_AUDIO_ONLY, QUICK_TESTS, DEFAULTS, needsVideoKey, validateProfile, validateCredentials } = require('./lib/args');
 
@@ -39,6 +40,9 @@ const PROFILE_FIELDS = [
   'videoRecordingsEnabled', 'videoComposeEnabled', 'videoRecRooms', 'videoParticipants', 'videoHold', 'videoTempKeys', 'videoKeyHint',
 ];
 const pickProfile = (p) => Object.fromEntries(PROFILE_FIELDS.filter((k) => k in p).map((k) => [k, p[k]]));
+// what a stored profile holds beyond the editable fields (set by the app, not the form)
+const STORED_EXTRAS = ['sidHint', 'accountKind', 'accountName', 'createdAt', 'updatedAt'];
+const pickStored = (p) => Object.fromEntries([...PROFILE_FIELDS, ...STORED_EXTRAS].filter((k) => k in p).map((k) => [k, p[k]]));
 
 // The userData folder (profiles, run history) predates the TELEFONO name; pin it so a
 // rename never hides existing data. Tests still override it with --user-data-dir.
@@ -151,6 +155,88 @@ const main = async () => {
     if (key) await keychain.setCredentials(`${copy.id}:videokey`, key);
     return copy;
   });
+
+  // ---- Export / import of profiles (see lib/transfer.js). Credentials are opt-in and only ever written encrypted.
+  const writeExportFile = (file, text) => {
+    fs.writeFileSync(file, text, { mode: 0o600 });
+    fs.chmodSync(file, 0o600); // the mode above only applies to a newly created file
+  };
+
+  ipcMain.handle('transfer:export', async (_e, { includeCredentials, passphrase } = {}) => {
+    const profiles = store.listProfiles();
+    if (!profiles.length) throw new Error('There are no profiles to export.');
+    if (includeCredentials) transfer.assertPassphrase(passphrase);
+    const stamp = new Date().toISOString().slice(0, 10);
+    const { canceled, filePath } = await dialog.showSaveDialog(win, {
+      title: 'Export profiles',
+      defaultPath: `telefono-profiles-${stamp}.json`,
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+    });
+    if (canceled || !filePath) return null;
+    let secrets = null;
+    if (includeCredentials) {
+      secrets = {};
+      for (const p of profiles) {
+        const account = await keychain.getCredentials(p.id);
+        const videoKey = await keychain.getCredentials(`${p.id}:videokey`);
+        if (account || videoKey) secrets[p.id] = { account, videoKey };
+      }
+    }
+    writeExportFile(filePath, transfer.buildExport({ profiles: profiles.map(pickStored), secrets, passphrase }));
+    return { path: filePath, profiles: profiles.length, credentials: secrets ? Object.keys(secrets).length : 0 };
+  });
+
+  // Import is two steps: pick + read the file (kept here, never round-tripped through the UI), then apply it.
+  let pendingImport = null;
+  ipcMain.handle('transfer:inspect', async () => {
+    const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+      title: 'Import profiles',
+      properties: ['openFile'],
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+    });
+    if (canceled || !filePaths.length) return null;
+    const file = filePaths[0];
+    if (fs.statSync(file).size > transfer.MAX_FILE_BYTES) throw new Error('This file is too large to be a profile export.');
+    const parsed = transfer.parseExport(fs.readFileSync(file, 'utf8'));
+    pendingImport = parsed;
+    return {
+      path: file,
+      exportedAt: parsed.exportedAt,
+      hasCredentials: Boolean(parsed.credentials),
+      profiles: parsed.profiles.map((p) => ({ name: p && typeof p.name === 'string' ? p.name : '(unnamed)', tier: p && p.tier })),
+    };
+  });
+
+  // passphrase blank = import the profiles only, leave the credentials in the file unused.
+  ipcMain.handle('transfer:import', async (_e, { passphrase } = {}) => {
+    if (!pendingImport) throw new Error('No import file selected.');
+    const { profiles: incoming, credentials } = pendingImport;
+    const secrets = credentials && passphrase ? transfer.decryptSecrets(credentials, passphrase) : null; // wrong passphrase throws; the file stays selected for a retry
+    const { toImport, skipped } = transfer.planImport({
+      existingIds: store.listProfiles().map((p) => p.id),
+      incoming,
+      sanitize: (p) => pickStored(p),
+      validate: (p) => validateProfile(p),
+    });
+    let credentialsRestored = 0;
+    const warnings = [];
+    for (const p of toImport) {
+      store.addProfile(p);
+      const s = secrets && secrets[p.id];
+      if (!s) continue;
+      if (s.account) {
+        const errs = validateCredentials(s.account);
+        if (errs.length) warnings.push(`${p.name}: ${errs.join(' ')}`);
+        else { await keychain.setCredentials(p.id, { sid: s.account.sid.trim(), token: s.account.token.trim() }); credentialsRestored += 1; }
+      }
+      if (s.videoKey && /^SK[0-9a-f]{32}$/i.test(s.videoKey.sid || '') && s.videoKey.token) {
+        await keychain.setCredentials(`${p.id}:videokey`, { sid: s.videoKey.sid, token: s.videoKey.token });
+      }
+    }
+    pendingImport = null;
+    return { imported: toImport.map((p) => ({ id: p.id, name: p.name })), skipped, credentialsRestored, warnings };
+  });
+  ipcMain.handle('transfer:cancel', () => { pendingImport = null; });
 
   ipcMain.handle('runs:list', () => store.listRuns());
   ipcMain.handle('runs:get', (_e, id) => ({
