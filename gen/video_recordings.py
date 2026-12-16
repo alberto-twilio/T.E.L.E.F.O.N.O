@@ -13,7 +13,7 @@ complete the room -> wait for its recordings to reach `completed`.
 
 Progress lines parsed by desktop/lib/progress.js (keep the format):
   [plan] video_recordings=N        N = participants
-  [video_rec i/n] room=... identity=... hold=Ns joined=... err=... ua=... sdk=... region=... end=<mode>/<observed>
+  [video_rec i/n] room=... identity=... hold=Ns joined=... err=... ua=... sdk=... region=... end=<mode>/<observed> behavior=<name>
   [plan] video_compositions=N      N = rooms with completed recordings (--video-compose)
   [video_comp i/n] room=... composition=... status=... err=...
 """
@@ -65,6 +65,14 @@ MEDIA_REGIONS = [r for r in SIGNALING_REGIONS if r != "gll"]
 # disconnect the participant, so it is not a mode. --video-end-modes restricts the mix.
 END_MODES = ["client", "kick", "drop"]
 END_MODE_WEIGHTS = {"client": 4, "kick": 1, "drop": 3}
+# What a participant does while connected under --video-insights (one per participant):
+# "steady" publishes camera + mic and does nothing; "toggle" mutes the mic and turns the
+# camera off and on a few times (track enabled/disabled events); "audio-only" joins with no
+# video track; "screenshare" also publishes a second, canvas-drawn video track named
+# "screen"; "simulcast" asks for VP8 simulcast and a collaboration bandwidth profile.
+# Not verified yet against the Console, see docs/USAGE.md.
+BEHAVIORS = ["steady", "toggle", "audio-only", "screenshare", "simulcast"]
+BEHAVIOR_WEIGHTS = {"steady": 3, "toggle": 3, "audio-only": 1, "screenshare": 2, "simulcast": 2}
 DROP_SETTLE_SECONDS = 40        # after a drop, wait for the server to notice before the room is completed
 STAGGER_MAX_SECONDS = 8.0       # joins are spread over this window so concurrency differs per room
 REJOIN_GAP_SECONDS = (2, 5)     # pause between a participant leaving and rejoining with the same identity
@@ -85,18 +93,46 @@ CHROME_ARGS = [
 
 # Resolves {sid, remote}: remote is true when the room ended the connection (REST kick,
 # expired token) before the hold time ran out, false when this client hung up.
-JOIN_JS = """async ([token, name, holdMs, env, region, drop]) => {
-  const tracks = await Twilio.Video.createLocalTracks({audio: true, video: {width: 320, height: 240}});
+JOIN_JS = """async ([token, name, holdMs, env, region, drop, behavior]) => {
+  const tracks = await Twilio.Video.createLocalTracks(
+    behavior === 'audio-only' ? {audio: true} : {audio: true, video: {width: 320, height: 240}});
   const opts = {name, tracks, environment: env};
   if (region) opts.region = region;
+  if (behavior === 'simulcast') {
+    opts.preferredVideoCodecs = [{codec: 'vp8', simulcast: true}];
+    opts.bandwidthProfile = {video: {mode: 'collaboration', dominantSpeakerPriority: 'high'}};
+  }
   const room = await Twilio.Video.connect(token, opts);
   const sid = room.localParticipant.sid;
+  const extra = [];
+  const timers = [];
+  if (behavior === 'screenshare') {
+    const canvas = document.createElement('canvas');
+    canvas.width = 640; canvas.height = 360;
+    const g = canvas.getContext('2d');
+    let n = 0;
+    timers.push(setInterval(() => {
+      g.fillStyle = 'hsl(' + ((n * 7) % 360) + ',60%,40%)'; g.fillRect(0, 0, 640, 360);
+      g.fillStyle = '#fff'; g.font = '32px sans-serif'; g.fillText('screen ' + (n++), 40, 190);
+    }, 200));
+    const screen = new Twilio.Video.LocalVideoTrack(canvas.captureStream(5).getVideoTracks()[0], {name: 'screen'});
+    await room.localParticipant.publishTrack(screen);
+    extra.push(screen);
+  }
+  if (behavior === 'toggle') {
+    let on = false;
+    timers.push(setInterval(() => {
+      on = !on;
+      tracks.forEach(t => on ? t.disable() : t.enable());
+    }, Math.max(4000, Math.floor(holdMs / 6))));
+  }
   const remote = await new Promise(resolve => {
     const timer = setTimeout(() => resolve(false), holdMs);
     room.once('disconnected', () => { clearTimeout(timer); resolve(true); });
   });
   if (!drop) room.disconnect();   // a drop leaves without telling the server; Python takes the network offline next
-  tracks.forEach(t => t.stop && t.stop());
+  timers.forEach(clearInterval);
+  tracks.concat(extra).forEach(t => t.stop && t.stop());
   return {sid, remote};
 }"""
 
@@ -172,8 +208,9 @@ def plan_participants(count, insights=False, signaling_regions=None, rng=random,
     for i in range(count):
         slot = {"identity": f"p{i + 1}", "ua": None, "sdk": DEFAULT_SDK_VERSION,
                 "signaling_region": rng.choice(signaling_regions) if signaling_regions else None,
-                "end_mode": "client", "delay": 0.0, "after": None}
+                "end_mode": "client", "delay": 0.0, "after": None, "behavior": "steady"}
         if insights:
+            slot["behavior"] = rng.choices(BEHAVIORS, weights=[BEHAVIOR_WEIGHTS[b] for b in BEHAVIORS])[0]
             slot["ua"] = rng.choice(list(UA_PROFILES))
             slot["sdk"] = rng.choice(SDK_VERSIONS)
             slot["end_mode"] = rng.choices(modes, weights=[END_MODE_WEIGHTS[m] for m in modes])[0]
@@ -183,7 +220,8 @@ def plan_participants(count, insights=False, signaling_regions=None, rng=random,
         first, last = slots[count - 2], slots[count - 1]
         first["end_mode"] = "client"
         last.update(identity=first["identity"], ua=first["ua"], sdk=first["sdk"],
-                    signaling_region=first["signaling_region"], end_mode="client", delay=0.0, after=count - 2)
+                    signaling_region=first["signaling_region"], end_mode="client", delay=0.0, after=count - 2,
+                    behavior=first["behavior"])
     return slots
 
 
@@ -221,14 +259,14 @@ async def _launch(pw):
                            "Run: python3 -m playwright install chromium")
 
 
-async def _participant(ctx, tok, room_name, hold_ms, env, region=None, sdk=DEFAULT_SDK_VERSION, drop=False):
+async def _participant(ctx, tok, room_name, hold_ms, env, region=None, sdk=DEFAULT_SDK_VERSION, drop=False, behavior="steady"):
     page = await ctx.new_page()
     try:
         await page.route(f"{PAGE_ORIGIN}/**", lambda route: route.fulfill(
             body=f'<html><body><script src="{sdk_url(sdk)}"></script></body></html>', content_type="text/html"))
         await page.goto(f"{PAGE_ORIGIN}/")
         await page.wait_for_function("window.Twilio && window.Twilio.Video", timeout=30000)
-        res = await page.evaluate(JOIN_JS, [tok, room_name, hold_ms, env, region, drop])
+        res = await page.evaluate(JOIN_JS, [tok, room_name, hold_ms, env, region, drop, behavior])
         if drop:
             await ctx.set_offline(True)  # closing the page now cannot send the SDK's goodbye
         return res
@@ -291,7 +329,7 @@ async def _run(cfg, plan, n_rooms, per_room, holds_spec):
         print(f"[video_rec {counter['n']}/{total}] room={entry['room_name']} identity={entry['identity']} "
               f"hold={entry['hold_seconds']}s joined={entry['joined']} err={entry['error']} "
               f"ua={entry.get('ua')} sdk={entry.get('sdk')} region={entry.get('signaling_region')} "
-              f"end={entry.get('end_mode')}/{entry.get('ended_by')}", flush=True)
+              f"end={entry.get('end_mode')}/{entry.get('ended_by')} behavior={entry.get('behavior')}", flush=True)
 
     async with async_playwright() as pw:
         try:
@@ -327,7 +365,7 @@ async def _run(cfg, plan, n_rooms, per_room, holds_spec):
                     entry = {"room_name": name, "room_sid": room_sid, "identity": slot["identity"],
                              "hold_seconds": hold, "joined": False, "error": None, "ua": slot["ua"],
                              "sdk": slot["sdk"], "signaling_region": slot["signaling_region"],
-                             "media_region": media_region, "end_mode": mode, "ended_by": None}
+                             "media_region": media_region, "end_mode": mode, "behavior": slot["behavior"], "ended_by": None}
                     kick = None
                     ctx = None
                     try:
@@ -344,7 +382,7 @@ async def _run(cfg, plan, n_rooms, per_room, holds_spec):
                         if mode == "kick":
                             kick = loop.run_in_executor(None, _kick_after, hold, video_host, auth, room_sid, slot["identity"])
                         res = await _participant(ctx, tok, name, hold_ms, env, slot["signaling_region"], slot["sdk"],
-                                                 drop=mode == "drop")
+                                                 drop=mode == "drop", behavior=slot["behavior"])
                         entry["joined"] = True
                         entry["ended_by"] = "remote" if res.get("remote") else ("drop" if mode == "drop" else "client")
                         if kick is not None:

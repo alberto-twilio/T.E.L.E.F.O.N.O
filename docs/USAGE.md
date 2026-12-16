@@ -172,7 +172,16 @@ python3 wizard.py ... --categories video_recordings --video-recordings 6-10 --vi
   --video-insights --video-signaling-regions us1,au1
 ```
 
-Each `[video_rec i/n]` line ends with `ua=... sdk=... region=... end=<mode>/<observed>`
+With `--video-insights` each participant also gets one behavior while connected (drawn once per
+participant, so the Console shows different track sets and events): `steady` (camera + mic, nothing
+else), `toggle` (mic muted and camera disabled/enabled every hold/6 seconds, min 4s), `audio-only` (joins
+with no video track), `screenshare` (a second video track named `screen`, drawn on a canvas) and
+`simulcast` (VP8 simulcast plus a collaboration bandwidth profile). Weights: steady 3, toggle 3,
+screenshare 2, simulcast 2, audio-only 1. A rejoin repeats the behavior of the participant it
+continues. Not verified yet against the Console: how each shows up (track list, enabled/disabled
+events, simulcast layers), and whether the extra `screen` track adds a recording.
+
+Each `[video_rec i/n]` line ends with `ua=... sdk=... region=... end=<mode>/<observed> behavior=<name>`
 (`observed` is `remote` when the server ended the connection, `client` otherwise), and the
 same fields are in the results JSON. Not verified yet against a real account: that `region` works with the stage environment, and how each field appears in the Console.
 

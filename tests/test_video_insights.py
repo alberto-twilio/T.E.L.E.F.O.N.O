@@ -32,6 +32,16 @@ class PlanParticipants(unittest.TestCase):
         self.assertEqual(slots[0]["delay"], 0.0)
         self.assertTrue(all(0 <= s["delay"] <= vr.STAGGER_MAX_SECONDS for s in slots))
 
+    def test_behaviors(self):
+        self.assertEqual(set(vr.BEHAVIORS), set(vr.BEHAVIOR_WEIGHTS))
+        plain = vr.plan_participants(5)
+        self.assertEqual({s["behavior"] for s in plain}, {"steady"})
+        slots = vr.plan_participants(40, insights=True, rng=random.Random(3))
+        self.assertTrue({s["behavior"] for s in slots} <= set(vr.BEHAVIORS))
+        self.assertGreater(len({s["behavior"] for s in slots}), 2)
+        trio = vr.plan_participants(3, insights=True, rng=random.Random(9))
+        self.assertEqual(trio[2]["behavior"], trio[1]["behavior"])  # a rejoin is the same client
+
     def test_end_modes_can_be_restricted(self):
         slots = vr.plan_participants(30, insights=True, rng=random.Random(5), end_modes=["kick", "drop"])
         # the rejoin pair is always a plain client hang-up, everyone else draws from the allowed modes
