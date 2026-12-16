@@ -136,6 +136,46 @@ python3 wizard.py ... --categories video_recordings \
 
 `--video-compose` (desktop: "Compose each recorded room") then creates one Video Composition per recorded room once its recordings are `completed` (grid layout, mp4, 640x480, all audio sources) and waits up to 5 min for each to finish. Compositions are REST only, billed by Twilio, and follow the same prod rules as the rest of Video (rooms are capped via `--video-rec-rooms`). Needs `video_recordings`; never saved to a standalone script.
 
+### Data for Video Insights
+
+The default recorded rooms are uniform: one browser, one SDK version, 1 participant
+in a room is allowed, everyone joins at once, holds 5-15s and hangs up. The Console
+[Video Insights](https://www.twilio.com/docs/video/troubleshooting/insights) views
+segment on browser, OS, device, SDK, regions and end reason, and draw quality graphs
+in 10 second intervals, so that data looks empty. `--video-insights` (desktop: "Make
+the data useful for Video Insights") changes the recorded rooms to:
+
+- at least 2 participants per room (a lone participant receives nothing). It lowers
+  the number of rooms rather than raising the participants, so the prod cap is untouched;
+- hold `30s-2m` unless `--video-hold` is given;
+- a user agent per participant (Windows, macOS, Linux and Edge desktop Chrome, Android Chrome)
+  and a `twilio-video.js` version per participant (`SDK_VERSIONS` in `gen/video_recordings.py`).
+  The engine is still headless Chromium; Insights parses the user agent, so this only
+  varies what it reports;
+- staggered joins (up to 8s), so the maximum concurrent participants differs per room;
+- in rooms of 3+, the last participant is the same identity as the one before, joining
+  after they left: two Participant SIDs for one identity (counts as a participant for the cap);
+- a mix of ways to leave, drawn per participant (`--video-end-modes` limits it, e.g. `drop`):
+  `client` (the SDK disconnects), `kick` (the server removes the participant through REST) and `drop`
+  (the network goes offline before the page closes, so no goodbye; the run then waits 40s for the server
+  to notice before the room is completed). Weights: client 4, drop 3, kick 1. On stage `client` and
+  `kick` both showed up as end reason `disconnected_via_api`, so `drop` exists to find out what else
+  Insights reports. A token expiring mid-call does not disconnect anyone, so it is not a mode.
+
+`--video-signaling-regions us1,au1` spreads participants over twilio-video.js signaling
+regions (also without `--video-insights`) and `--video-media-regions us1,au1` spreads the recorded rooms
+over media regions (`MediaRegion` on room create). Values: `gll, us1, us2, au1, br1, de1, ie1, in1, jp1, sg1`
+(`gll` is signaling only). A region the tier does not have fails that participant or room with Twilio's own error.
+
+```bash
+python3 wizard.py ... --categories video_recordings --video-recordings 6-10 --video-rec-rooms 2-3 \
+  --video-insights --video-signaling-regions us1,au1
+```
+
+Each `[video_rec i/n]` line ends with `ua=... sdk=... region=... end=<mode>/<observed>`
+(`observed` is `remote` when the server ended the connection, `client` otherwise), and the
+same fields are in the results JSON. Not verified yet against a real account: that `region` works with the stage environment, and how each field appears in the Console.
+
 Participants are spread over the rooms and hold for a random time in
 `--video-hold`. Access tokens need an API Key: by default a temporary one is
 created for the run and deleted after (also on failure); or pass your own with

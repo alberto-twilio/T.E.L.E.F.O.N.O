@@ -233,3 +233,49 @@ test('the region table matches gen/discovery.py', () => {
     path.join(__dirname, '..', '..')], { encoding: 'utf8' });
   assert.deepEqual(JSON.parse(out), DATA_REGIONS_BY_TIER);
 });
+
+test('video insights: flag, default hold, region lists and validation', () => {
+  const p = { ...base(), categories: [], videoEnabled: true, ...videoFields(), videoRecordingsEnabled: true, videoTempKeys: true };
+  const plain = buildWizardArgs(p, opts);
+  assert.ok(!plain.includes('--video-insights'));
+  assert.equal(plain[plain.indexOf('--video-hold') + 1], '5-15');
+  const on = buildWizardArgs({ ...p, videoInsights: true, videoSignalingRegions: 'us1, au1', videoMediaRegions: 'us1' }, opts);
+  assert.ok(on.includes('--video-insights'));
+  assert.ok(!on.includes('--video-hold')); // untouched default hold: wizard.py picks the longer insights hold
+  assert.equal(on[on.indexOf('--video-signaling-regions') + 1], 'us1,au1');
+  assert.equal(on[on.indexOf('--video-media-regions') + 1], 'us1');
+  const custom = buildWizardArgs({ ...p, videoInsights: true, videoHold: '20s-40s' }, opts);
+  assert.equal(custom[custom.indexOf('--video-hold') + 1], '20s-40s');
+  assert.match(validateProfile({ ...p, videoSignalingRegions: 'us1,mars' }).join(' '), /unknown mars/);
+  assert.match(validateProfile({ ...p, videoMediaRegions: 'gll' }).join(' '), /unknown gll/);
+  // real SDK regions that the environment lacks are refused (stage: us1 and au1 only), prod/dev have their own lists
+  assert.match(validateProfile({ ...p, tier: 'stage', videoSignalingRegions: 'us1,sg1,in1' }).join(' '), /sg1, in1 not available on stage\. Available: us1, au1, gll/);
+  assert.match(validateProfile({ ...p, tier: 'stage', videoMediaRegions: 'ie1' }).join(' '), /media regions: ie1 not available on stage/);
+  assert.deepEqual(validateProfile({ ...p, tier: 'stage', videoSignalingRegions: 'gll,us1,au1', videoMediaRegions: 'us1,au1' }), []);
+  assert.deepEqual(validateProfile({ ...p, tier: 'prod', videoSignalingRegions: 'ie1,au1', videoMediaRegions: 'ie1' }), []);
+  // the form stores ticked regions as arrays; an older profile may still hold a comma string
+  const arr = buildWizardArgs({ ...p, videoInsights: true, videoSignalingRegions: ['gll', 'us1'], videoMediaRegions: ['au1'] }, opts);
+  assert.equal(arr[arr.indexOf('--video-signaling-regions') + 1], 'gll,us1');
+  assert.equal(arr[arr.indexOf('--video-media-regions') + 1], 'au1');
+  assert.ok(!buildWizardArgs({ ...p, videoSignalingRegions: [], videoMediaRegions: [] }, opts).includes('--video-signaling-regions'));
+  assert.match(validateProfile({ ...p, tier: 'stage', videoSignalingRegions: ['sg1'] }).join(' '), /sg1 not available on stage/);
+  const modes = buildWizardArgs({ ...p, videoInsights: true, videoEndModes: 'kick, drop' }, opts);
+  assert.equal(modes[modes.indexOf('--video-end-modes') + 1], 'kick,drop');
+  assert.ok(!buildWizardArgs({ ...p, videoEndModes: 'drop' }, opts).includes('--video-end-modes')); // only with insights
+  assert.match(validateProfile({ ...p, videoEndModes: 'drop,nope' }).join(' '), /unknown nope/);
+});
+
+test('quick tests never turn on video insights', () => {
+  const q = quickProfile({ ...base(), videoInsights: true, ...videoFields(), videoInsights: true }, 'video_recording');
+  assert.equal(q.videoInsights, false);
+  assert.ok(!buildWizardArgs(q, opts).includes('--video-insights'));
+});
+
+test('the video region lists match gen/video_recordings.py', () => {
+  const { execFileSync } = require('node:child_process');
+  const path = require('node:path');
+  const { VIDEO_SIGNALING_REGIONS, VIDEO_MEDIA_REGIONS, VIDEO_END_MODES } = require('../lib/args');
+  const out = execFileSync('python3', ['-c', 'import json,sys; sys.path.insert(0, sys.argv[1]); from gen import video_recordings as v; print(json.dumps([v.SIGNALING_REGIONS, v.MEDIA_REGIONS, v.END_MODES]))',
+    path.join(__dirname, '..', '..')], { encoding: 'utf8' });
+  assert.deepEqual(JSON.parse(out), [VIDEO_SIGNALING_REGIONS, VIDEO_MEDIA_REGIONS, VIDEO_END_MODES]);
+});

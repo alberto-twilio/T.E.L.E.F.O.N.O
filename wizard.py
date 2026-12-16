@@ -168,8 +168,22 @@ def build_arg_parser():
                         "Default 2-6. Needs video_recordings in --categories.")
     p.add_argument("--video-rec-rooms", dest="video_rec_rooms", default="2-3",
                    help="Rooms those participants are spread over. Default 2-3.")
-    p.add_argument("--video-hold", dest="video_hold", default="5-15",
-                   help="How long each participant stays connected, e.g. 5-15 (seconds) or 5s-1m. Default 5-15.")
+    p.add_argument("--video-hold", dest="video_hold", default=None,
+                   help="How long each participant stays connected, e.g. 5-15 (seconds) or 5s-1m. "
+                        "Default 5-15, or 30s-2m with --video-insights.")
+    p.add_argument("--video-insights", dest="video_insights", action="store_true",
+                   help="Make recorded rooms useful for Video Insights: at least 2 participants per room, longer holds, "
+                        "varied user agents and SDK versions, staggered joins, a participant that leaves and rejoins, "
+                        "and a mix of ways to leave (client, REST kick, token expiry). Needs video_recordings in --categories.")
+    p.add_argument("--video-end-modes", dest="video_end_modes", default="",
+                   help="With --video-insights, comma list of how participants leave: client, kick (REST), "
+                        "drop (network goes offline, no goodbye). Default: a mix of all four.")
+    p.add_argument("--video-signaling-regions", dest="video_signaling_regions", default="",
+                   help="Comma list of twilio-video.js signaling regions to spread participants over, e.g. us1,au1 "
+                        "(gll, us1, us2, au1, br1, de1, ie1, in1, jp1, sg1). Default: the SDK's own choice.")
+    p.add_argument("--video-media-regions", dest="video_media_regions", default="",
+                   help="Comma list of media regions (MediaRegion on room create) to spread the recorded rooms over, "
+                        "e.g. us1,au1. Default: Twilio's choice.")
     p.add_argument("--video-compose", dest="video_compose", action="store_true",
                    help="After recording, create one composition (grid, mp4, 640x480) per recorded room. "
                         "Needs video_recordings in --categories.")
@@ -382,15 +396,33 @@ def build_plan(args, unattended):
             plan["video_rooms"] = ask_count_spec("Video rooms", default_range=(5, 10))
 
     if plan["video_recordings"] not in (None, "0", 0):
+        from gen import video_recordings  # stdlib-only at import time; Playwright is only imported when a run starts
+        video_hold = args.video_hold or (video_recordings.INSIGHTS_HOLD if args.video_insights else "5-15")
         try:
-            core.parse_duration_range_spec(args.video_hold)
+            core.parse_duration_range_spec(video_hold)
             core.parse_count_spec(args.video_rec_rooms)
         except ValueError:
             sys.exit("--video-hold must look like 5-15 (seconds) and --video-rec-rooms like 2-3.")
+        end_modes = video_recordings.split_regions(args.video_end_modes)
+        bad = [m for m in end_modes if m not in video_recordings.END_MODES]
+        if bad:
+            sys.exit(f"Unknown end mode: {', '.join(bad)}. Valid: {', '.join(video_recordings.END_MODES)}.")
+        sig_regions = video_recordings.split_regions(args.video_signaling_regions)
+        media_regions = video_recordings.split_regions(args.video_media_regions)
+        bad = [r for r in sig_regions if r not in video_recordings.SIGNALING_REGIONS]
+        if bad:
+            sys.exit(f"Unknown signaling region: {', '.join(bad)}. Valid: {', '.join(video_recordings.SIGNALING_REGIONS)}.")
+        bad = [r for r in media_regions if r not in video_recordings.MEDIA_REGIONS]
+        if bad:
+            sys.exit(f"Unknown media region: {', '.join(bad)}. Valid: {', '.join(video_recordings.MEDIA_REGIONS)}.")
         if bool(args.video_key_env) != bool(args.video_secret_env):
             sys.exit("--video-key-env and --video-secret-env go together.")
         plan["video_rec_rooms"] = args.video_rec_rooms
-        plan["video_hold"] = args.video_hold
+        plan["video_hold"] = video_hold
+        plan["video_insights"] = bool(args.video_insights)
+        plan["video_end_modes"] = end_modes or None
+        plan["video_signaling_regions"] = sig_regions or None
+        plan["video_media_regions"] = media_regions or None
         plan["video_compose"] = bool(args.video_compose)
         plan["video_key_env"] = args.video_key_env
         plan["video_secret_env"] = args.video_secret_env
@@ -432,6 +464,14 @@ def print_repro_command(sid_env, token_env, tier, plan, purchased_any, out_path,
     if plan.get("video_recordings") not in (None, "0", 0):
         parts.append(f"--video-recordings {plan['video_recordings']} --video-rec-rooms {plan.get('video_rec_rooms', '2-3')} "
                      f"--video-hold {plan.get('video_hold', '5-15')}")
+        if plan.get("video_insights"):
+            parts.append("--video-insights")
+        if plan.get("video_end_modes"):
+            parts.append(f"--video-end-modes {','.join(plan['video_end_modes'])}")
+        if plan.get("video_signaling_regions"):
+            parts.append(f"--video-signaling-regions {','.join(plan['video_signaling_regions'])}")
+        if plan.get("video_media_regions"):
+            parts.append(f"--video-media-regions {','.join(plan['video_media_regions'])}")
         if plan.get("video_compose"):
             parts.append("--video-compose")
         if plan.get("video_key_env"):
@@ -563,6 +603,13 @@ def main():
                 sys.exit("Cancelled.")
 
     plan = build_plan(args, unattended)
+    if plan.get("video_recordings") not in (None, "0", 0):
+        from gen import video_recordings  # stdlib-only at import time
+        problems = video_recordings.region_errors(tier, discovery.REGIONS_BY_TIER.get(tier, []),
+                                                  video_recordings.split_regions(plan.get("video_signaling_regions")),
+                                                  video_recordings.split_regions(plan.get("video_media_regions")))
+        if problems:
+            sys.exit(" ".join(problems))
     if region != discovery.DEFAULT_REGION and any(plan.get(c) not in (None, "0", 0) for c in ("video_rooms", "video_recordings")):
         # the Video hosts and the browser SDK environment are only known for us1; not guessed for other regions
         sys.exit(f"Video categories are only supported in us1 for now, not {region}. Run them from a us1 profile.")
