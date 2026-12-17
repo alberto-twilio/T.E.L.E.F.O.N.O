@@ -36,7 +36,7 @@ const PROFILE_FIELDS = [
   'id', 'name', 'tier', 'dataRegion', 'categories', 'calls', 'callDuration',
   'recordingsTranscriptions', 'conferences', 'regions', 'noProdCap', 'routeNumbers',
   'videoEnabled', 'videoRooms', 'videoRoomTypes', 'videoAudioOnly', 'videoPrefix',
-  'videoRecordingsEnabled', 'videoComposeEnabled', 'videoRecRooms', 'videoParticipants', 'videoHold', 'videoTempKeys', 'videoKeyHint',
+  'videoRecordingsEnabled', 'videoComposeEnabled', 'videoRecRooms', 'videoParticipants', 'videoHold', 'videoInsights', 'videoEndModes', 'videoDelayMs', 'videoDelayShare', 'videoSignalingRegions', 'videoMediaRegions', 'videoTempKeys', 'videoKeyHint',
 ];
 const pickProfile = (p) => Object.fromEntries(PROFILE_FIELDS.filter((k) => k in p).map((k) => [k, p[k]]));
 

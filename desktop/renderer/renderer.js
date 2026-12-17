@@ -216,6 +216,7 @@ const profileView = (p) => {
     { title: 'Video', items: [
       ['Rooms', p.videoEnabled ? p.videoRooms : 'off'],
       ['Compositions', recs ? (p.videoComposeEnabled ? 'yes' : 'no') : 'off'],
+      ['Insights data', recs ? (p.videoInsights ? 'yes' : 'no') : 'off'],
       ['Recordings', recs ? `Participants ${p.videoParticipants}  ·  Rooms ${p.videoRecRooms}  ·  Hold ${p.videoHold}s` : 'off', true],
     ] },
   ];
@@ -450,6 +451,7 @@ const editView = (existing) => {
   const videoOn = h('input', { type: 'checkbox', id: 'f-video-on', checked: Boolean(p.videoEnabled) });
   const recOn = h('input', { type: 'checkbox', id: 'f-video-rec-on', checked: p.videoRecordingsEnabled === true });
   const composeOn = h('input', { type: 'checkbox', id: 'f-video-compose-on', checked: p.videoComposeEnabled === true });
+  const insightsOn = h('input', { type: 'checkbox', id: 'f-video-insights', checked: p.videoInsights === true });
   const tempKeys = h('input', { type: 'checkbox', id: 'f-video-tempkeys', checked: p.videoTempKeys !== false });
   const videoText = {
     rooms: text('f-video-rooms', V('videoRooms')),
@@ -457,9 +459,29 @@ const editView = (existing) => {
     participants: text('f-video-participants', V('videoParticipants')),
     hold: text('f-video-hold', V('videoHold')),
     prefix: text('f-video-prefix', V('videoPrefix')),
+    endModes: text('f-video-endmodes', V('videoEndModes')),
+    delayMs: text('f-video-delay', V('videoDelayMs')),
+    delayShare: text('f-video-delayshare', V('videoDelayShare')),
     keySid: text('f-video-keysid', ''),
     keySecret: text('f-video-keysecret', '', 'password'),
   };
+  // Checkboxes for the regions this environment has (stage: us1 and au1); rebuilt when the environment changes.
+  // A stored profile may hold a comma string from before (or a region the new environment lacks): kept only if still valid.
+  const regionPicker = (name, withGll, stored) => {
+    const box = h('div', { class: 'row' });
+    let selected = String(stored || '').split(',').map((x) => x.trim()).filter(Boolean);
+    const render = () => {
+      if (box.children.length) selected = [...box.querySelectorAll('input:checked')].map((i) => i.value);
+      const options = [...(withGll ? ['gll'] : []), ...(state.info.DATA_REGIONS_BY_TIER[tier.value] || ['us1'])];
+      box.replaceChildren(...options.map((v) => h('label', { class: 'check' },
+        h('input', { type: 'checkbox', name, value: v, checked: selected.includes(v) }), v)));
+    };
+    tier.addEventListener('change', render);
+    render();
+    return box;
+  };
+  const sigBox = regionPicker('videoSignalingRegions', true, p.videoSignalingRegions);
+  const mediaBox = regionPicker('videoMediaRegions', false, p.videoMediaRegions);
   videoText.keySid.placeholder = p.videoKeyStored ? `SK…${p.videoKeyHint || ''} (stored)` : 'SKxxxxxxxx…';
   videoText.keySecret.placeholder = p.videoKeyStored ? '•••••••• (stored; leave blank to keep)' : 'API key secret';
   const videoTypeBoxes = checks('videoRoomTypes', state.info.VIDEO_ROOM_TYPES, p.videoRoomTypes || [],
@@ -480,6 +502,8 @@ const editView = (existing) => {
     recOn.disabled = !on;
     tempKeys.disabled = !rec;
     composeOn.disabled = !rec;
+    insightsOn.disabled = !rec;
+    for (const i of [videoText.endModes, videoText.delayMs, videoText.delayShare, ...sigBox.querySelectorAll('input'), ...mediaBox.querySelectorAll('input')]) i.disabled = !rec;
     for (const i of [videoText.rooms, videoText.prefix, ...videoTypeBoxes.querySelectorAll('input')]) i.disabled = !on;
     for (const i of [videoText.recRooms, videoText.participants, videoText.hold]) i.disabled = !rec;
     keyFields.style.display = rec && !tempKeys.checked ? '' : 'none';
@@ -523,6 +547,14 @@ const editView = (existing) => {
         field('Participants', videoText.participants, 'Spread over the recorded rooms. Each yields a video and an audio recording.'),
         field('Hold time (s)', videoText.hold, 'How long each participant stays connected.')),
       h('label', { class: 'check mt-12' }, composeOn, 'Compose each recorded room into one mp4 (Video Compositions)'),
+      h('label', { class: 'check mt-12' }, insightsOn, 'Make the data useful for Video Insights (varied browsers and SDKs, longer holds, rejoins, mixed end reasons)'),
+      h('div', { class: 'mt-12' }, field('End modes (optional)', videoText.endModes, 'Only with the Insights option. Comma list of client, kick, drop. Empty = a mix of all three.')),
+      h('div', { class: 'mt-12' }, h('div', { class: 'grid' },
+        field('Added delay, ms each way (optional)', videoText.delayMs, 'A number or range like 100-200. Pushes some participants over 300 ms round trip time (Insights Issues). All media then goes through a local proxy over a TURN relay. Empty or 0 = off.'),
+        field('% of participants delayed', videoText.delayShare, 'Default 25. Only with an added delay.'))),
+      h('div', { class: 'grid mt-12' },
+        field('Signaling regions (optional)', sigBox, 'None ticked = the SDK picks. Participants are spread over the ticked ones.'),
+        field('Media regions (optional)', mediaBox, 'None ticked = Twilio picks. Recorded rooms are spread over the ticked ones.')),
       h('label', { class: 'check mt-12' }, tempKeys, 'Generate temporary API keys (created for the run, deleted after)'),
       keyFields));
 
@@ -554,7 +586,8 @@ const editView = (existing) => {
         videoEnabled: videoOn.checked,
         videoRooms: val('#f-video-rooms').trim(), videoRoomTypes: checked('videoRoomTypes'), videoAudioOnly: val('#f-video-audioonly'),
         videoPrefix: val('#f-video-prefix').trim(),
-        videoRecordingsEnabled: recOn.checked, videoComposeEnabled: composeOn.checked, videoRecRooms: val('#f-video-recrooms').trim(),
+        videoRecordingsEnabled: recOn.checked, videoComposeEnabled: composeOn.checked, videoInsights: insightsOn.checked,
+        videoEndModes: val('#f-video-endmodes').trim(), videoDelayMs: val('#f-video-delay').trim(), videoDelayShare: val('#f-video-delayshare').trim(), videoSignalingRegions: checked('videoSignalingRegions'), videoMediaRegions: checked('videoMediaRegions'), videoRecRooms: val('#f-video-recrooms').trim(),
         videoParticipants: val('#f-video-participants').trim(), videoHold: val('#f-video-hold').trim(),
         videoTempKeys: tempKeys.checked,
         ...(existing && existing.videoKeyHint ? { videoKeyHint: existing.videoKeyHint } : {}),

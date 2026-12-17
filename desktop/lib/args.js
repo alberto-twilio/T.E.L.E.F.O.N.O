@@ -44,7 +44,20 @@ const DEFAULTS = {
   videoHold: '5-15',
   videoPrefix: 'telefono',
   videoAudioOnly: 'auto',
+  // "Insights-ready" recorded rooms (wizard.py --video-insights) and optional region spreading, comma lists
+  videoInsights: false,
+  videoEndModes: '',
+  videoDelayMs: '',
+  videoDelayShare: '25',
+  videoSignalingRegions: '',
+  videoMediaRegions: '',
 };
+// Mirrors SIGNALING_REGIONS / MEDIA_REGIONS in gen/video_recordings.py (a test compares them)
+const VIDEO_SIGNALING_REGIONS = ['gll', 'us1', 'us2', 'au1', 'br1', 'de1', 'ie1', 'in1', 'jp1', 'sg1'];
+const VIDEO_MEDIA_REGIONS = VIDEO_SIGNALING_REGIONS.filter((r) => r !== 'gll');
+// Mirrors END_MODES in gen/video_recordings.py (a test compares them)
+const VIDEO_END_MODES = ['client', 'kick', 'drop'];
+const splitList = (v) => String(v || '').split(',').map((x) => x.trim()).filter(Boolean);
 const VIDEO_ROOM_TYPES = ['group', 'group-small', 'peer-to-peer'];
 // What empty rooms send for the AudioOnly flag (wizard.py --video-audio-only); legacy types reject it with 53124
 const VIDEO_AUDIO_ONLY = {
@@ -92,6 +105,21 @@ const validateVideo = (p) => {
       else if (!positive(spec)) errors.push(`${label}: must be at least 1.`);
     }
     if (!HOLD_RE.test(String(p.videoHold).trim())) errors.push('Video hold time: use a range like 5-15 (seconds).');
+    const delay = String(p.videoDelayMs ?? '').trim();
+    const delayOk = /^\d+(-\d+)?$/.test(delay) && delay.split('-').every((x) => Number(x) <= 2000) && delay.split('-').map(Number).every((x, i, a) => i === 0 || x >= a[i - 1]);
+    if (delay && !delayOk) errors.push('Video added delay: ms as a number or a range like 100-200 (0 to 2000).');
+    const share = String(p.videoDelayShare ?? '').trim();
+    if (share && !(/^\d+$/.test(share) && Number(share) <= 100)) errors.push('Video delay share: a percent, 0 to 100.');
+    const badModes = splitList(p.videoEndModes).filter((m) => !VIDEO_END_MODES.includes(m));
+    if (badModes.length) errors.push(`Video end modes: unknown ${badModes.join(', ')}. Valid: ${VIDEO_END_MODES.join(', ')}.`);
+    for (const [label, list, valid] of [['signaling', p.videoSignalingRegions, VIDEO_SIGNALING_REGIONS], ['media', p.videoMediaRegions, VIDEO_MEDIA_REGIONS]]) {
+      const bad = splitList(list).filter((r) => !valid.includes(r));
+      if (bad.length) { errors.push(`Video ${label} regions: unknown ${bad.join(', ')}. Valid: ${valid.join(', ')}.`); continue; }
+      // known to the SDK but not to this environment (stage only has us1 and au1): every participant given one fails to connect
+      const tierRegions = DATA_REGIONS_BY_TIER[p.tier];
+      const lacking = tierRegions ? splitList(list).filter((r) => !tierRegions.includes(r) && !(label === 'signaling' && r === 'gll')) : [];
+      if (lacking.length) errors.push(`Video ${label} regions: ${lacking.join(', ')} not available on ${p.tier}. Available: ${tierRegions.join(', ')}${label === 'signaling' ? ', gll' : ''}.`);
+    }
   }
   return errors;
 };
@@ -166,7 +194,7 @@ const QUICK_TESTS = {
   video_composition: 'Video recording + composition',
 };
 const VOICE_OFF = { categories: [], calls: '0', recordingsTranscriptions: '0', conferences: '0' };
-const VIDEO_OFF = { videoEnabled: false, videoRecordingsEnabled: false, videoComposeEnabled: false };
+const VIDEO_OFF = { videoEnabled: false, videoRecordingsEnabled: false, videoComposeEnabled: false, videoInsights: false };
 const quickProfile = (profile, kind) => {
   const base = { ...profile, ...VOICE_OFF, ...VIDEO_OFF, quickTest: kind };
   switch (kind) {
@@ -213,8 +241,20 @@ const buildWizardArgs = (profile, { wizardPath, resultsPath, confirmProd = false
     if (profile.videoRoomTypes && profile.videoRoomTypes.length) args.push('--video-room-types', profile.videoRoomTypes.join(','));
     if (profile.videoAudioOnly && profile.videoAudioOnly !== 'auto') args.push('--video-audio-only', profile.videoAudioOnly);
     if (profile.videoRecordingsEnabled) {
-      args.push('--video-recordings', String(profile.videoParticipants).trim(), '--video-rec-rooms', String(profile.videoRecRooms).trim(),
-        '--video-hold', String(profile.videoHold).trim());
+      args.push('--video-recordings', String(profile.videoParticipants).trim(), '--video-rec-rooms', String(profile.videoRecRooms).trim());
+      const hold = String(profile.videoHold).trim();
+      // untouched default + insights: let wizard.py pick the longer insights hold instead of the 5-15s default
+      if (!(profile.videoInsights && hold === DEFAULTS.videoHold)) args.push('--video-hold', hold);
+      if (profile.videoInsights) args.push('--video-insights');
+      if (profile.videoInsights && splitList(profile.videoEndModes).length) args.push('--video-end-modes', splitList(profile.videoEndModes).join(','));
+      const delaySpec = String(profile.videoDelayMs ?? '').trim();
+      if (delaySpec && delaySpec !== '0') {
+        args.push('--video-delay-ms', delaySpec);
+        const share = String(profile.videoDelayShare ?? '').trim();
+        if (share) args.push('--video-delay-share', share);
+      }
+      if (splitList(profile.videoSignalingRegions).length) args.push('--video-signaling-regions', splitList(profile.videoSignalingRegions).join(','));
+      if (splitList(profile.videoMediaRegions).length) args.push('--video-media-regions', splitList(profile.videoMediaRegions).join(','));
       if (profile.videoComposeEnabled) args.push('--video-compose');
       // API key values reach the child only as env vars named here, same as the account credentials
       if (needsVideoKey(profile)) args.push('--video-key-env', videoKeyEnv, '--video-secret-env', videoSecretEnv);
@@ -234,6 +274,6 @@ const buildWizardArgs = (profile, { wizardPath, resultsPath, confirmProd = false
 };
 
 module.exports = {
-  TIERS, CATEGORIES, REGIONS, DATA_REGIONS_BY_TIER, DEFAULT_DATA_REGION, dataRegionOf, CONSOLE_URLS, consoleUrl, VIDEO_ROOM_TYPES, VIDEO_AUDIO_ONLY, DEFAULTS,
+  TIERS, CATEGORIES, REGIONS, DATA_REGIONS_BY_TIER, DEFAULT_DATA_REGION, dataRegionOf, CONSOLE_URLS, consoleUrl, VIDEO_ROOM_TYPES, VIDEO_AUDIO_ONLY, VIDEO_SIGNALING_REGIONS, VIDEO_MEDIA_REGIONS, VIDEO_END_MODES, DEFAULTS,
   QUICK_TESTS, quickProfile, validateProfile, validateCredentials, envNames, needsVideoKey, categoriesFor, buildWizardArgs,
 };

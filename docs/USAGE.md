@@ -136,6 +136,55 @@ python3 wizard.py ... --categories video_recordings \
 
 `--video-compose` (desktop: "Compose each recorded room") then creates one Video Composition per recorded room once its recordings are `completed` (grid layout, mp4, 640x480, all audio sources) and waits up to 5 min for each to finish. Compositions are REST only, billed by Twilio, and follow the same prod rules as the rest of Video (rooms are capped via `--video-rec-rooms`). Needs `video_recordings`; never saved to a standalone script.
 
+### Data for Video Insights
+
+The default recorded rooms are uniform: one browser, one SDK version, 1 participant
+in a room is allowed, everyone joins at once, holds 5-15s and hangs up. The Console
+[Video Insights](https://www.twilio.com/docs/video/troubleshooting/insights) views
+segment on browser, OS, device, SDK, regions and end reason, and draw quality graphs
+in 10 second intervals, so that data looks empty. `--video-insights` (desktop: "Make
+the data useful for Video Insights") changes the recorded rooms to:
+
+- at least 2 participants per room (a lone participant receives nothing). It lowers
+  the number of rooms rather than raising the participants, so the prod cap is untouched;
+- hold `30s-2m` unless `--video-hold` is given;
+- a user agent per participant (Windows, macOS, Linux and Edge desktop Chrome, Android Chrome)
+  and a `twilio-video.js` version per participant (`SDK_VERSIONS` in `gen/video_recordings.py`).
+  The engine is still headless Chromium; Insights parses the user agent, so this only
+  varies what it reports;
+- staggered joins (up to 8s), so the maximum concurrent participants differs per room;
+- in rooms of 3+, the last participant is the same identity as the one before, joining
+  after they left: two Participant SIDs for one identity (counts as a participant for the cap);
+- a mix of ways to leave, drawn per participant (`--video-end-modes` limits it, e.g. `drop`):
+  `client` (the SDK disconnects), `kick` (the server removes the participant through REST) and `drop`
+  (the network goes offline before the page closes, so no goodbye; the run then waits 40s for the server
+  to notice before the room is completed). Weights: client 4, drop 3, kick 1. On stage `client` and
+  `kick` both showed up as end reason `disconnected_via_api`, so `drop` exists to find out what else
+  Insights reports. A token expiring mid-call does not disconnect anyone, so it is not a mode.
+
+`--video-signaling-regions us1,au1` spreads participants over twilio-video.js signaling
+regions (also without `--video-insights`) and `--video-media-regions us1,au1` spreads the recorded rooms
+over media regions (`MediaRegion` on room create). Values: `gll, us1, us2, au1, br1, de1, ie1, in1, jp1, sg1`
+(`gll` is signaling only). A region the tier does not have fails that participant or room with Twilio's own error.
+
+```bash
+python3 wizard.py ... --categories video_recordings --video-recordings 6-10 --video-rec-rooms 2-3 \
+  --video-insights --video-signaling-regions us1,au1
+```
+
+With `--video-insights` each participant also gets one behavior while connected (drawn once per
+participant, so the Console shows different track sets and events): `steady` (camera + mic, nothing
+else), `toggle` (mic muted and camera disabled/enabled every hold/6 seconds, min 4s), `audio-only` (joins
+with no video track), `screenshare` (a second video track named `screen`, drawn on a canvas) and
+`simulcast` (VP8 simulcast plus a collaboration bandwidth profile). Weights: steady 3, toggle 3,
+screenshare 2, simulcast 2, audio-only 1. A rejoin repeats the behavior of the participant it
+continues. Not verified yet against the Console: how each shows up (track list, enabled/disabled
+events, simulcast layers), and whether the extra `screen` track adds a recording.
+
+Each `[video_rec i/n]` line ends with `ua=... sdk=... region=... end=<mode>/<observed> behavior=<name>`
+(`observed` is `remote` when the server ended the connection, `client` otherwise), and the
+same fields are in the results JSON. Not verified yet against a real account: that `region` works with the stage environment, and how each field appears in the Console.
+
 Participants are spread over the rooms and hold for a random time in
 `--video-hold`. Access tokens need an API Key: by default a temporary one is
 created for the run and deleted after (also on failure); or pass your own with
@@ -467,3 +516,20 @@ in this tool.
 ## Quick test (desktop)
 
 On a profile page, pick a kind next to **Quick test** (call, recording + transcription, conference, video room, video recording, video recording + composition) to generate a single item without running the whole profile. It goes through the same path as a normal run, including the `PROD` confirmation and caps, and leaves the profile unchanged. The CLI equivalent for calls is `--call-mix completed`.
+
+## Round trip time Issues (`--video-delay-ms`)
+
+Insights flags a participant whose round trip time (RTT) is over 300 ms. `--video-delay-ms N` (a number or a
+range like `100-200`, 0 to 2000, with `--video-recordings`; default off) gives a share of the participants
+(`--video-delay-share`, default 25%) N ms of extra delay in each direction. Every participant then goes
+through its own local proxy (`gen/netem.py`, delay 0 for the healthy ones) and all media is forced over a TURN
+relay on TCP/TLS, with no direct UDP. The delay is rolled per participant when it starts, so a saved spec
+re-rolls every run, and a rejoin repeats the delay of the participant it continues.
+
+Measured on stage with signaling us1 and media au1: no delay about 150 ms RTT, 150 ms each way about 600 ms
+(more than the sum, the relay path adds overhead), so a value around 60-100 already crosses 300 ms; treat the
+number as a rough dial. A far media region alone is not enough. Because everyone is on the TURN relay when this
+is on, healthy participants also differ from a normal run. The run prints `[delay]` lines (how many
+connections went through the proxies) and each report line ends with `delay=<ms>`. Packet loss is not
+generated: that would need root (pfctl/dnctl). In the desktop it is the profile's "Added delay" and
+"% of participants delayed" fields.
