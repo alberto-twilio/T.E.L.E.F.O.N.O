@@ -42,6 +42,15 @@ class PlanParticipants(unittest.TestCase):
         trio = vr.plan_participants(3, insights=True, rng=random.Random(9))
         self.assertEqual(trio[2]["behavior"], trio[1]["behavior"])  # a rejoin is the same client
 
+    def test_delay_share(self):
+        self.assertFalse(any(s["degrade"] for s in vr.plan_participants(20, insights=True)))
+        every = vr.plan_participants(20, insights=True, delay_share=100)
+        self.assertTrue(all(s["degrade"] for s in every))
+        some = vr.plan_participants(200, insights=True, rng=random.Random(4), delay_share=25)
+        self.assertTrue(30 <= sum(s["degrade"] for s in some) <= 70)
+        trio = vr.plan_participants(3, insights=True, rng=random.Random(2), delay_share=50)
+        self.assertEqual(trio[2]["degrade"], trio[1]["degrade"])
+
     def test_end_modes_can_be_restricted(self):
         slots = vr.plan_participants(30, insights=True, rng=random.Random(5), end_modes=["kick", "drop"])
         # the rejoin pair is always a plain client hang-up, everyone else draws from the allowed modes

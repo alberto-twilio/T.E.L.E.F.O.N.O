@@ -13,7 +13,7 @@ complete the room -> wait for its recordings to reach `completed`.
 
 Progress lines parsed by desktop/lib/progress.js (keep the format):
   [plan] video_recordings=N        N = participants
-  [video_rec i/n] room=... identity=... hold=Ns joined=... err=... ua=... sdk=... region=... end=<mode>/<observed> behavior=<name>
+  [video_rec i/n] room=... identity=... hold=Ns joined=... err=... ua=... sdk=... region=... end=<mode>/<observed> behavior=<name> delay=<ms>
   [plan] video_compositions=N      N = rooms with completed recordings (--video-compose)
   [video_comp i/n] room=... composition=... status=... err=...
 """
@@ -33,6 +33,7 @@ import signal
 import sys
 
 from . import core
+from . import netem
 
 # twilio-video.js versions the participants load (each checked to exist on unpkg).
 # --video-insights picks one per participant so the Insights "SDK" segment has variety.
@@ -93,11 +94,12 @@ CHROME_ARGS = [
 
 # Resolves {sid, remote}: remote is true when the room ended the connection (REST kick,
 # expired token) before the hold time ran out, false when this client hung up.
-JOIN_JS = """async ([token, name, holdMs, env, region, drop, behavior]) => {
+JOIN_JS = """async ([token, name, holdMs, env, region, drop, behavior, relay]) => {
   const tracks = await Twilio.Video.createLocalTracks(
     behavior === 'audio-only' ? {audio: true} : {audio: true, video: {width: 320, height: 240}});
   const opts = {name, tracks, environment: env};
   if (region) opts.region = region;
+  if (relay) opts.iceTransportPolicy = 'relay';   // media must go through a TURN relay (TCP/TLS via the delaying proxy)
   if (behavior === 'simulcast') {
     opts.preferredVideoCodecs = [{codec: 'vp8', simulcast: true}];
     opts.bandwidthProfile = {video: {mode: 'collaboration', dominantSpeakerPriority: 'high'}};
@@ -193,7 +195,7 @@ def region_errors(tier, tier_regions, signaling, media):
     return errors
 
 
-def plan_participants(count, insights=False, signaling_regions=None, rng=random, end_modes=None):
+def plan_participants(count, insights=False, signaling_regions=None, rng=random, end_modes=None, delay_share=0):
     """What each participant of one room is: identity, user agent, SDK version, signaling
     region, how it ends, when it joins. Pure (no I/O) so it can be tested. Without
     `insights` everyone is the same default client that joins at once and hangs up.
@@ -208,7 +210,8 @@ def plan_participants(count, insights=False, signaling_regions=None, rng=random,
     for i in range(count):
         slot = {"identity": f"p{i + 1}", "ua": None, "sdk": DEFAULT_SDK_VERSION,
                 "signaling_region": rng.choice(signaling_regions) if signaling_regions else None,
-                "end_mode": "client", "delay": 0.0, "after": None, "behavior": "steady"}
+                "end_mode": "client", "delay": 0.0, "after": None, "behavior": "steady",
+                "degrade": delay_share > 0 and rng.random() * 100 < delay_share}
         if insights:
             slot["behavior"] = rng.choices(BEHAVIORS, weights=[BEHAVIOR_WEIGHTS[b] for b in BEHAVIORS])[0]
             slot["ua"] = rng.choice(list(UA_PROFILES))
@@ -221,7 +224,7 @@ def plan_participants(count, insights=False, signaling_regions=None, rng=random,
         first["end_mode"] = "client"
         last.update(identity=first["identity"], ua=first["ua"], sdk=first["sdk"],
                     signaling_region=first["signaling_region"], end_mode="client", delay=0.0, after=count - 2,
-                    behavior=first["behavior"])
+                    behavior=first["behavior"], degrade=first["degrade"])
     return slots
 
 
@@ -248,25 +251,35 @@ def _find_cached_chromium():
     return found[-1] if found else None
 
 
-async def _launch(pw):
+# With --video-delay-ms every participant goes through its own proxy (delay 0 for the healthy ones)
+# and WebRTC may only use that proxy (no direct UDP), so media is TURN over TCP/TLS for everyone.
+# Only a share of the participants (--video-delay-share, default 25%) gets a delay above 0.
+DEFAULT_DELAY_SHARE = 25
+DELAY_CHROME_ARGS = ["--force-webrtc-ip-handling-policy=disable_non_proxied_udp"]
+
+
+async def _launch(pw, extra_args=(), per_context_proxy=False):
+    args = CHROME_ARGS + list(extra_args)
+    extra = {"proxy": {"server": "per-context"}} if per_context_proxy else {}
     try:
-        return await pw.chromium.launch(headless=True, args=CHROME_ARGS)
+        return await pw.chromium.launch(headless=True, args=args, **extra)
     except Exception as first:
         cached = _find_cached_chromium()
         if cached:
-            return await pw.chromium.launch(executable_path=cached, headless=True, args=CHROME_ARGS)
+            return await pw.chromium.launch(executable_path=cached, headless=True, args=args, **extra)
         raise RuntimeError(f"Chromium is not available ({str(first).splitlines()[0]}). "
                            "Run: python3 -m playwright install chromium")
 
 
-async def _participant(ctx, tok, room_name, hold_ms, env, region=None, sdk=DEFAULT_SDK_VERSION, drop=False, behavior="steady"):
+async def _participant(ctx, tok, room_name, hold_ms, env, region=None, sdk=DEFAULT_SDK_VERSION, drop=False,
+                       behavior="steady", relay=False):
     page = await ctx.new_page()
     try:
         await page.route(f"{PAGE_ORIGIN}/**", lambda route: route.fulfill(
             body=f'<html><body><script src="{sdk_url(sdk)}"></script></body></html>', content_type="text/html"))
         await page.goto(f"{PAGE_ORIGIN}/")
         await page.wait_for_function("window.Twilio && window.Twilio.Video", timeout=30000)
-        res = await page.evaluate(JOIN_JS, [tok, room_name, hold_ms, env, region, drop, behavior])
+        res = await page.evaluate(JOIN_JS, [tok, room_name, hold_ms, env, region, drop, behavior, relay])
         if drop:
             await ctx.set_offline(True)  # closing the page now cannot send the SDK's goodbye
         return res
@@ -315,6 +328,9 @@ async def _run(cfg, plan, n_rooms, per_room, holds_spec):
     stamp = format(int(time.time()), "x")
     insights = bool(plan.get("video_insights"))
     end_modes = split_regions(plan.get("video_end_modes"))
+    delay_spec = str(plan.get("video_delay_ms") or "").strip()
+    delay_share = int(plan.get("video_delay_share") if plan.get("video_delay_share") is not None else DEFAULT_DELAY_SHARE)
+    delay_share = delay_share if delay_spec else 0
     sig_regions = split_regions(plan.get("video_signaling_regions"))
     media_regions = split_regions(plan.get("video_media_regions"))
     total = sum(per_room)
@@ -329,11 +345,16 @@ async def _run(cfg, plan, n_rooms, per_room, holds_spec):
         print(f"[video_rec {counter['n']}/{total}] room={entry['room_name']} identity={entry['identity']} "
               f"hold={entry['hold_seconds']}s joined={entry['joined']} err={entry['error']} "
               f"ua={entry.get('ua')} sdk={entry.get('sdk')} region={entry.get('signaling_region')} "
-              f"end={entry.get('end_mode')}/{entry.get('ended_by')} behavior={entry.get('behavior')}", flush=True)
+              f"end={entry.get('end_mode')}/{entry.get('ended_by')} behavior={entry.get('behavior')} delay={entry.get('delay_ms')}", flush=True)
+
+    proxies = []
+    if delay_spec:
+        print(f"[delay] {delay_share}% of participants get +{delay_spec}ms each way; "
+              "all media is forced to a TURN relay through a local proxy", flush=True)
 
     async with async_playwright() as pw:
         try:
-            browser = await _launch(pw)
+            browser = await _launch(pw, DELAY_CHROME_ARGS if delay_spec else (), bool(delay_spec))
         except Exception as e:
             for r, count in enumerate(per_room):
                 for p in range(count):
@@ -354,7 +375,7 @@ async def _run(cfg, plan, n_rooms, per_room, holds_spec):
                         report({"room_name": name, "room_sid": None, "identity": f"p{p + 1}", "hold_seconds": 0,
                                 "joined": False, "error": f"room not created: {room.get('body')}"})
                     continue
-                slots = plan_participants(count, insights, sig_regions, end_modes=end_modes)
+                slots = plan_participants(count, insights, sig_regions, end_modes=end_modes, delay_share=delay_share)
                 finished = [asyncio.Event() for _ in slots]
                 loop = asyncio.get_event_loop()
 
@@ -365,7 +386,7 @@ async def _run(cfg, plan, n_rooms, per_room, holds_spec):
                     entry = {"room_name": name, "room_sid": room_sid, "identity": slot["identity"],
                              "hold_seconds": hold, "joined": False, "error": None, "ua": slot["ua"],
                              "sdk": slot["sdk"], "signaling_region": slot["signaling_region"],
-                             "media_region": media_region, "end_mode": mode, "behavior": slot["behavior"], "ended_by": None}
+                             "media_region": media_region, "end_mode": mode, "behavior": slot["behavior"], "delay_ms": None, "ended_by": None}
                     kick = None
                     ctx = None
                     try:
@@ -375,14 +396,22 @@ async def _run(cfg, plan, n_rooms, per_room, holds_spec):
                         elif slot["delay"]:
                             await asyncio.sleep(slot["delay"])
                         tok = make_token(cfg["account_sid"], cfg["key_sid"], cfg["key_secret"], slot["identity"], name)
-                        ctx = await browser.new_context(**({"user_agent": UA_PROFILES[slot["ua"]]} if slot["ua"] else {}))
+                        ctx_args = {"user_agent": UA_PROFILES[slot["ua"]]} if slot["ua"] else {}
+                        proxy = None
+                        if delay_spec:
+                            # resolved here, per participant, so a saved spec re-rolls every run
+                            entry["delay_ms"] = core.parse_count_spec(delay_spec) if slot["degrade"] else 0
+                            proxy = await netem.DelayProxy(entry["delay_ms"]).start()
+                            proxies.append(proxy)
+                            ctx_args["proxy"] = {"server": proxy.url}
+                        ctx = await browser.new_context(**ctx_args)
                         await ctx.grant_permissions(["camera", "microphone"], origin=PAGE_ORIGIN)
                         # a kick ends on the server side; the browser just waits longer than the hold for that
                         hold_ms = (hold + (KICK_TIMEOUT_EXTRA if mode == "kick" else 0)) * 1000
                         if mode == "kick":
                             kick = loop.run_in_executor(None, _kick_after, hold, video_host, auth, room_sid, slot["identity"])
                         res = await _participant(ctx, tok, name, hold_ms, env, slot["signaling_region"], slot["sdk"],
-                                                 drop=mode == "drop", behavior=slot["behavior"])
+                                                 drop=mode == "drop", behavior=slot["behavior"], relay=bool(proxy))
                         entry["joined"] = True
                         entry["ended_by"] = "remote" if res.get("remote") else ("drop" if mode == "drop" else "client")
                         if kick is not None:
@@ -412,6 +441,10 @@ async def _run(cfg, plan, n_rooms, per_room, holds_spec):
                                   "media_region": media_region})
         finally:
             await browser.close()
+            if proxies:
+                print(f"[delay] {sum(x.connects for x in proxies)} connections went through {len(proxies)} proxies", flush=True)
+                for x in proxies:
+                    await x.stop()
     return entries, rooms_out
 
 

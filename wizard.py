@@ -174,10 +174,17 @@ def build_arg_parser():
     p.add_argument("--video-insights", dest="video_insights", action="store_true",
                    help="Make recorded rooms useful for Video Insights: at least 2 participants per room, longer holds, "
                         "varied user agents and SDK versions, staggered joins, a participant that leaves and rejoins, "
-                        "and a mix of ways to leave (client, REST kick, token expiry). Needs video_recordings in --categories.")
+                        "and a mix of ways to leave (client, REST kick, network drop). Needs video_recordings in --categories.")
     p.add_argument("--video-end-modes", dest="video_end_modes", default="",
                    help="With --video-insights, comma list of how participants leave: client, kick (REST), "
-                        "drop (network goes offline, no goodbye). Default: a mix of all four.")
+                        "drop (network goes offline, no goodbye). Default: a mix of all three.")
+    p.add_argument("--video-delay-ms", dest="video_delay_ms", default="",
+                   help="With --video-recordings: add this many ms (a number or a range like 100-200) in each direction to "
+                        "some participants' traffic through a local proxy and force all media over a TURN relay, to push "
+                        "their round trip time over Video Insights' 300 ms threshold (Issues). Rolled per participant. "
+                        "Empty (default) = off.")
+    p.add_argument("--video-delay-share", dest="video_delay_share", type=int, default=25,
+                   help="With --video-delay-ms: percent of participants that get the delay. Default 25.")
     p.add_argument("--video-signaling-regions", dest="video_signaling_regions", default="",
                    help="Comma list of twilio-video.js signaling regions to spread participants over, e.g. us1,au1 "
                         "(gll, us1, us2, au1, br1, de1, ie1, in1, jp1, sg1). Default: the SDK's own choice.")
@@ -423,6 +430,21 @@ def build_plan(args, unattended):
         plan["video_end_modes"] = end_modes or None
         plan["video_signaling_regions"] = sig_regions or None
         plan["video_media_regions"] = media_regions or None
+        delay = str(args.video_delay_ms or "").strip()
+        if delay in ("", "0"):
+            delay = ""
+        else:
+            try:
+                parts = [int(x) for x in delay.split("-")]
+                ok = len(parts) in (1, 2) and all(0 <= x <= 2000 for x in parts) and parts == sorted(parts)
+            except ValueError:
+                ok = False
+            if not ok:
+                sys.exit("--video-delay-ms must be a number or a range like 100-200 (0 to 2000 ms).")
+        if not 0 <= args.video_delay_share <= 100:
+            sys.exit("--video-delay-share must be between 0 and 100.")
+        plan["video_delay_ms"] = delay or None
+        plan["video_delay_share"] = args.video_delay_share if delay else None
         plan["video_compose"] = bool(args.video_compose)
         plan["video_key_env"] = args.video_key_env
         plan["video_secret_env"] = args.video_secret_env
@@ -472,6 +494,8 @@ def print_repro_command(sid_env, token_env, tier, plan, purchased_any, out_path,
             parts.append(f"--video-signaling-regions {','.join(plan['video_signaling_regions'])}")
         if plan.get("video_media_regions"):
             parts.append(f"--video-media-regions {','.join(plan['video_media_regions'])}")
+        if plan.get("video_delay_ms"):
+            parts.append(f"--video-delay-ms {plan['video_delay_ms']} --video-delay-share {plan.get('video_delay_share', 25)}")
         if plan.get("video_compose"):
             parts.append("--video-compose")
         if plan.get("video_key_env"):

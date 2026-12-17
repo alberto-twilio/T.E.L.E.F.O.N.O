@@ -460,6 +460,8 @@ const editView = (existing) => {
     hold: text('f-video-hold', V('videoHold')),
     prefix: text('f-video-prefix', V('videoPrefix')),
     endModes: text('f-video-endmodes', V('videoEndModes')),
+    delayMs: text('f-video-delay', V('videoDelayMs')),
+    delayShare: text('f-video-delayshare', V('videoDelayShare')),
     keySid: text('f-video-keysid', ''),
     keySecret: text('f-video-keysecret', '', 'password'),
   };
@@ -501,7 +503,7 @@ const editView = (existing) => {
     tempKeys.disabled = !rec;
     composeOn.disabled = !rec;
     insightsOn.disabled = !rec;
-    for (const i of [videoText.endModes, ...sigBox.querySelectorAll('input'), ...mediaBox.querySelectorAll('input')]) i.disabled = !rec;
+    for (const i of [videoText.endModes, videoText.delayMs, videoText.delayShare, ...sigBox.querySelectorAll('input'), ...mediaBox.querySelectorAll('input')]) i.disabled = !rec;
     for (const i of [videoText.rooms, videoText.prefix, ...videoTypeBoxes.querySelectorAll('input')]) i.disabled = !on;
     for (const i of [videoText.recRooms, videoText.participants, videoText.hold]) i.disabled = !rec;
     keyFields.style.display = rec && !tempKeys.checked ? '' : 'none';
@@ -546,7 +548,10 @@ const editView = (existing) => {
         field('Hold time (s)', videoText.hold, 'How long each participant stays connected.')),
       h('label', { class: 'check mt-12' }, composeOn, 'Compose each recorded room into one mp4 (Video Compositions)'),
       h('label', { class: 'check mt-12' }, insightsOn, 'Make the data useful for Video Insights (varied browsers and SDKs, longer holds, rejoins, mixed end reasons)'),
-      h('div', { class: 'mt-12' }, field('End modes (optional)', videoText.endModes, 'Only with the Insights option. Comma list of client, kick, drop. Empty = a mix of all four.')),
+      h('div', { class: 'mt-12' }, field('End modes (optional)', videoText.endModes, 'Only with the Insights option. Comma list of client, kick, drop. Empty = a mix of all three.')),
+      h('div', { class: 'mt-12' }, h('div', { class: 'grid' },
+        field('Added delay, ms each way (optional)', videoText.delayMs, 'A number or range like 100-200. Pushes some participants over 300 ms round trip time (Insights Issues). All media then goes through a local proxy over a TURN relay. Empty or 0 = off.'),
+        field('% of participants delayed', videoText.delayShare, 'Default 25. Only with an added delay.'))),
       h('div', { class: 'grid mt-12' },
         field('Signaling regions (optional)', sigBox, 'None ticked = the SDK picks. Participants are spread over the ticked ones.'),
         field('Media regions (optional)', mediaBox, 'None ticked = Twilio picks. Recorded rooms are spread over the ticked ones.')),
@@ -582,7 +587,7 @@ const editView = (existing) => {
         videoRooms: val('#f-video-rooms').trim(), videoRoomTypes: checked('videoRoomTypes'), videoAudioOnly: val('#f-video-audioonly'),
         videoPrefix: val('#f-video-prefix').trim(),
         videoRecordingsEnabled: recOn.checked, videoComposeEnabled: composeOn.checked, videoInsights: insightsOn.checked,
-        videoEndModes: val('#f-video-endmodes').trim(), videoSignalingRegions: checked('videoSignalingRegions'), videoMediaRegions: checked('videoMediaRegions'), videoRecRooms: val('#f-video-recrooms').trim(),
+        videoEndModes: val('#f-video-endmodes').trim(), videoDelayMs: val('#f-video-delay').trim(), videoDelayShare: val('#f-video-delayshare').trim(), videoSignalingRegions: checked('videoSignalingRegions'), videoMediaRegions: checked('videoMediaRegions'), videoRecRooms: val('#f-video-recrooms').trim(),
         videoParticipants: val('#f-video-participants').trim(), videoHold: val('#f-video-hold').trim(),
         videoTempKeys: tempKeys.checked,
         ...(existing && existing.videoKeyHint ? { videoKeyHint: existing.videoKeyHint } : {}),

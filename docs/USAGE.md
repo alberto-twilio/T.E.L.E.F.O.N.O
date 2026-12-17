@@ -516,3 +516,20 @@ in this tool.
 ## Quick test (desktop)
 
 On a profile page, pick a kind next to **Quick test** (call, recording + transcription, conference, video room, video recording, video recording + composition) to generate a single item without running the whole profile. It goes through the same path as a normal run, including the `PROD` confirmation and caps, and leaves the profile unchanged. The CLI equivalent for calls is `--call-mix completed`.
+
+## Round trip time Issues (`--video-delay-ms`)
+
+Insights flags a participant whose round trip time (RTT) is over 300 ms. `--video-delay-ms N` (a number or a
+range like `100-200`, 0 to 2000, with `--video-recordings`; default off) gives a share of the participants
+(`--video-delay-share`, default 25%) N ms of extra delay in each direction. Every participant then goes
+through its own local proxy (`gen/netem.py`, delay 0 for the healthy ones) and all media is forced over a TURN
+relay on TCP/TLS, with no direct UDP. The delay is rolled per participant when it starts, so a saved spec
+re-rolls every run, and a rejoin repeats the delay of the participant it continues.
+
+Measured on stage with signaling us1 and media au1: no delay about 150 ms RTT, 150 ms each way about 600 ms
+(more than the sum, the relay path adds overhead), so a value around 60-100 already crosses 300 ms; treat the
+number as a rough dial. A far media region alone is not enough. Because everyone is on the TURN relay when this
+is on, healthy participants also differ from a normal run. The run prints `[delay]` lines (how many
+connections went through the proxies) and each report line ends with `delay=<ms>`. Packet loss is not
+generated: that would need root (pfctl/dnctl). In the desktop it is the profile's "Added delay" and
+"% of participants delayed" fields.

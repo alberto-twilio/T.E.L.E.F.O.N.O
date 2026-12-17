@@ -47,6 +47,8 @@ const DEFAULTS = {
   // "Insights-ready" recorded rooms (wizard.py --video-insights) and optional region spreading, comma lists
   videoInsights: false,
   videoEndModes: '',
+  videoDelayMs: '',
+  videoDelayShare: '25',
   videoSignalingRegions: '',
   videoMediaRegions: '',
 };
@@ -103,6 +105,11 @@ const validateVideo = (p) => {
       else if (!positive(spec)) errors.push(`${label}: must be at least 1.`);
     }
     if (!HOLD_RE.test(String(p.videoHold).trim())) errors.push('Video hold time: use a range like 5-15 (seconds).');
+    const delay = String(p.videoDelayMs ?? '').trim();
+    const delayOk = /^\d+(-\d+)?$/.test(delay) && delay.split('-').every((x) => Number(x) <= 2000) && delay.split('-').map(Number).every((x, i, a) => i === 0 || x >= a[i - 1]);
+    if (delay && !delayOk) errors.push('Video added delay: ms as a number or a range like 100-200 (0 to 2000).');
+    const share = String(p.videoDelayShare ?? '').trim();
+    if (share && !(/^\d+$/.test(share) && Number(share) <= 100)) errors.push('Video delay share: a percent, 0 to 100.');
     const badModes = splitList(p.videoEndModes).filter((m) => !VIDEO_END_MODES.includes(m));
     if (badModes.length) errors.push(`Video end modes: unknown ${badModes.join(', ')}. Valid: ${VIDEO_END_MODES.join(', ')}.`);
     for (const [label, list, valid] of [['signaling', p.videoSignalingRegions, VIDEO_SIGNALING_REGIONS], ['media', p.videoMediaRegions, VIDEO_MEDIA_REGIONS]]) {
@@ -240,6 +247,12 @@ const buildWizardArgs = (profile, { wizardPath, resultsPath, confirmProd = false
       if (!(profile.videoInsights && hold === DEFAULTS.videoHold)) args.push('--video-hold', hold);
       if (profile.videoInsights) args.push('--video-insights');
       if (profile.videoInsights && splitList(profile.videoEndModes).length) args.push('--video-end-modes', splitList(profile.videoEndModes).join(','));
+      const delaySpec = String(profile.videoDelayMs ?? '').trim();
+      if (delaySpec && delaySpec !== '0') {
+        args.push('--video-delay-ms', delaySpec);
+        const share = String(profile.videoDelayShare ?? '').trim();
+        if (share) args.push('--video-delay-share', share);
+      }
       if (splitList(profile.videoSignalingRegions).length) args.push('--video-signaling-regions', splitList(profile.videoSignalingRegions).join(','));
       if (splitList(profile.videoMediaRegions).length) args.push('--video-media-regions', splitList(profile.videoMediaRegions).join(','));
       if (profile.videoComposeEnabled) args.push('--video-compose');

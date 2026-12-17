@@ -279,3 +279,15 @@ test('the video region lists match gen/video_recordings.py', () => {
     path.join(__dirname, '..', '..')], { encoding: 'utf8' });
   assert.deepEqual(JSON.parse(out), [VIDEO_SIGNALING_REGIONS, VIDEO_MEDIA_REGIONS, VIDEO_END_MODES]);
 });
+
+test('video added delay: spec and share go to wizard.py, bad values are rejected', () => {
+  const p = { ...base(), categories: [], videoEnabled: true, ...videoFields(), videoRecordingsEnabled: true, videoTempKeys: false };
+  const off = buildWizardArgs(p, opts);
+  assert.ok(!off.includes('--video-delay-ms'));
+  const on = buildWizardArgs({ ...p, videoDelayMs: '100-200', videoDelayShare: '40' }, opts);
+  assert.equal(on[on.indexOf('--video-delay-ms') + 1], '100-200');
+  assert.equal(on[on.indexOf('--video-delay-share') + 1], '40');
+  assert.ok(!buildWizardArgs({ ...p, videoDelayMs: '0' }, opts).includes('--video-delay-ms'));
+  for (const bad of ['abc', '300-100', '5000']) assert.match(validateProfile({ ...p, videoDelayMs: bad }).join(' '), /added delay/);
+  assert.match(validateProfile({ ...p, videoDelayMs: '100', videoDelayShare: '150' }).join(' '), /delay share/);
+});
