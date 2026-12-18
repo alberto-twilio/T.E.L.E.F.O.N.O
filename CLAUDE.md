@@ -294,6 +294,8 @@ validate a change:
 python3 -m py_compile gen/core.py gen/discovery.py gen/safety.py gen/real_number.py wizard.py real_call_burst.py
 ```
 
+Stdlib unit tests (no network): `python3 -m unittest discover -s tests`.
+
 For the desktop app: `cd desktop && npm test` (no network; the runner tests use
 a fake python). Never validate UI changes by running a profile against prod.
 

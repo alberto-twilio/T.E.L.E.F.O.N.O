@@ -208,7 +208,7 @@ const profileView = (p) => {
     { items: [['Account SID', h('div', { class: 'row' }, accountSid(p), consoleLink(p)), true], ['Environment', tierBadge(p.tier)], ['Data region', dataRegion(p)]] },
     { title: 'Voice', items: [
       ['Calls', p.categories.includes('calls') ? `${p.calls}  (duration ${p.callDuration})` : 'off'],
-      ['Recordings / transcriptions', p.categories.includes('recordings_transcriptions') ? p.recordingsTranscriptions : 'off'],
+      ['Recordings / transcriptions', p.categories.includes('recordings_transcriptions') ? `${p.recordingsTranscriptions}${p.recordingCallback ? '  (status callback on)' : ''}` : 'off'],
       ['Conferences', p.categories.includes('conferences')
         ? `${p.conferences}${p.regions && p.regions.length ? `  (${p.regions.join(', ')})` : ''}` : 'off'],
       ['Number routing', p.routeNumbers ? `inbound voice set to ${dataRegion(p)} before each run` : 'left as is'],
@@ -335,7 +335,7 @@ const editView = (existing) => {
   const D = state.info.DEFAULTS;
   const p = existing || {
     name: '', tier: 'stage', categories: [...state.info.CATEGORIES], calls: D.calls, callDuration: D.callDuration,
-    recordingsTranscriptions: D.recordingsTranscriptions, conferences: D.conferences, regions: [], noProdCap: false, routeNumbers: false,
+    recordingsTranscriptions: D.recordingsTranscriptions, recordingCallback: D.recordingCallback, conferences: D.conferences, regions: [], noProdCap: false, routeNumbers: false,
     videoEnabled: false,
   };
   const V = (k) => (p[k] != null ? p[k] : D[k]);
@@ -423,12 +423,17 @@ const editView = (existing) => {
     conferences: [text('f-conf', p.conferences)],
   };
   const regionBoxes = checks('regions', state.info.REGIONS, p.regions || []);
+  const recCallbackBox = h('input', { type: 'checkbox', id: 'f-rec-callback', checked: p.recordingCallback === true });
+  const recCallback = h('div', { id: 'rec-callback-wrap', class: 'mt-12' },
+    h('label', { class: 'check' }, recCallbackBox, 'Send a recording status callback'),
+    h('div', { class: 'hint' }, 'Makes the Request Inspector show a webhook request for each recording.'));
   const catChecked = (c) => Boolean(catBoxes.querySelector(`input[value=${c}]`).checked);
   const syncVoice = () => {
     const on = voiceOn.checked;
     for (const box of catBoxes.querySelectorAll('input')) box.disabled = !on;
     for (const [cat, inputs] of Object.entries(voiceInputs)) for (const i of inputs) i.disabled = !(on && catChecked(cat));
     for (const box of regionBoxes.querySelectorAll('input')) box.disabled = !(on && catChecked('conferences'));
+    recCallback.style.display = on && catChecked('recordings_transcriptions') ? '' : 'none';
   };
   voiceOn.addEventListener('change', syncVoice);
   catBoxes.addEventListener('change', syncVoice);
@@ -444,6 +449,7 @@ const editView = (existing) => {
         field('Call duration', voiceInputs.calls[1], 'Range like 1s-3m. Applies to completed calls.'),
         field('Recordings / transcriptions', voiceInputs.recordings_transcriptions[0]),
         field('Conferences', voiceInputs.conferences[0])),
+      recCallback,
       h('div', { class: 'mt-12' }, h('label', {}, 'Conference media regions (optional)'), regionBoxes,
         h('div', { class: 'hint' }, 'Only where the conference audio is mixed. The logs stay in the data region.'))));
 
@@ -549,7 +555,7 @@ const editView = (existing) => {
         ...(existing ? { id: existing.id } : {}),
         name: val('#f-name').trim(), tier: tier.value, dataRegion: regionSelect.value, categories: voiceOn.checked ? checked('categories') : [],
         calls: val('#f-calls').trim(), callDuration: val('#f-duration').trim(),
-        recordingsTranscriptions: val('#f-rec').trim(), conferences: val('#f-conf').trim(),
+        recordingsTranscriptions: val('#f-rec').trim(), recordingCallback: $('#f-rec-callback').checked, conferences: val('#f-conf').trim(),
         regions: checked('regions'), noProdCap: tier.value === 'prod' && $('#f-nocap').checked, routeNumbers: $('#f-route').checked,
         videoEnabled: videoOn.checked,
         videoRooms: val('#f-video-rooms').trim(), videoRoomTypes: checked('videoRoomTypes'), videoAudioOnly: val('#f-video-audioonly'),

@@ -63,6 +63,9 @@ def video_request(host, auth_header, method, path, data=None):
 def twimlet(twiml):
     return "https://twimlets.com/echo?Twiml=" + urllib.parse.quote(twiml)
 
+# recordingStatusCallback target when the option is on: an echo twimlet that answers 200 with an empty <Response/>
+RECORDING_STATUS_CALLBACK_URL = twimlet("<Response/>")
+
 # --------------------------------------------------------------- specs ----
 # Every plan value below is a SPEC (a string like "10-60" or "0"), never a
 # pre-rolled number. Resolving a spec (random.randint) must only happen
@@ -217,7 +220,12 @@ def run_calls(ctx, n_spec, weights=(0.55, 0.25, 0.20), duration_spec=None):
         time.sleep(1.3)
     return out
 
-def run_recordings_transcriptions(ctx, n_spec):
+def record_twiml(max_len, status_callback=False):
+    """TwiML for a recorded call; status_callback only adds recordingStatusCallback (off = exactly the original tag)."""
+    callback_attr = f' recordingStatusCallback="{RECORDING_STATUS_CALLBACK_URL}"' if status_callback else ""
+    return f'<Response><Say>Hi</Say><Record transcribe="true" maxLength="{max_len}"{callback_attr}/></Response>'
+
+def run_recordings_transcriptions(ctx, n_spec, recording_callback=False):
     n = parse_count_spec(n_spec)
     print(f"[plan] rec_trans={n}", flush=True)  # parsed by desktop/lib/progress.js, keep the format
     numbers = ctx["numbers"]
@@ -231,12 +239,11 @@ def run_recordings_transcriptions(ctx, n_spec):
         )
         set_voice_url(ctx, to["sid"], f'<Response><Say>{passage}</Say><Pause length="2"/><Hangup/></Response>')
         max_len = 200 if long_form else 30
-        r = create_call(ctx, frm["phone"], to["phone"],
-                         f'<Response><Say>Hi</Say><Record transcribe="true" maxLength="{max_len}"/></Response>')
-        entry = {"index": i, "call_sid": r.get("sid"), "long_form": long_form,
+        r = create_call(ctx, frm["phone"], to["phone"], record_twiml(max_len, recording_callback))
+        entry = {"index": i, "call_sid": r.get("sid"), "long_form": long_form, "recording_callback": bool(recording_callback),
                  "error": r.get("body") if r.get("error") else None}
         out.append(entry)
-        print(f"[rec/trans {i+1}/{n}] call_sid={entry['call_sid']} long={long_form} err={entry['error']}", flush=True)
+        print(f"[rec/trans {i+1}/{n}] call_sid={entry['call_sid']} long={long_form} callback={bool(recording_callback)} err={entry['error']}", flush=True)
         time.sleep(1.3)
     return out
 
@@ -348,7 +355,8 @@ def run_batch(ctx, plan):
     """plan holds SPECS, not pre-rolled numbers, e.g.
     {"calls": "10-60", "recordings_transcriptions": "0", "conferences": "5",
      "conference_regions": [str,...] or None, "call_duration": "1s-3m" or None,
-     "video_rooms": "5-10", "video_room_types": [str,...] or None, "video_room_prefix": "telefono"}.
+     "video_rooms": "5-10", "video_room_types": [str,...] or None, "video_room_prefix": "telefono",
+     "recording_callback": True to add recordingStatusCallback to <Record> (absent/False = off)}.
     Every spec is resolved fresh inside the corresponding run_* function,
     at actual execution time. Run this function twice and you get two
     independent random outcomes, that's deliberate: it's what makes a
@@ -363,7 +371,8 @@ def run_batch(ctx, plan):
     else:
         results["calls"] = []
     if spec_enabled(plan.get("recordings_transcriptions")):
-        results["recordings_transcriptions"] = run_recordings_transcriptions(ctx, plan["recordings_transcriptions"])
+        results["recordings_transcriptions"] = run_recordings_transcriptions(ctx, plan["recordings_transcriptions"],
+                                                                         recording_callback=bool(plan.get("recording_callback")))
     else:
         results["recordings_transcriptions"] = []
     if spec_enabled(plan.get("conferences")):

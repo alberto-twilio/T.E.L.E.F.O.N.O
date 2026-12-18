@@ -93,6 +93,12 @@ python3 wizard.py \
   --mode run
 ```
 
+`--recording-callback` (opt-in on the CLI, so existing commands are unchanged) adds `recordingStatusCallback` to each recording's `<Record>` tag, pointing at a
+fixed echo twimlet (`RECORDING_STATUS_CALLBACK_URL` in `gen/core.py`, no URL input). Without it Twilio makes no outbound
+webhook for the recording, so the Request Inspector for it is empty. Interactive mode asks when recordings are selected (default yes);
+the desktop app has a "Send a recording status callback" checkbox on the profile (Voice section, shown while Recordings
+is on, checked for new profiles, unchecked for profiles saved earlier; the Quick test "Recording + transcription" honours it). It is saved in the plan, so a standalone script keeps it.
+
 `--call-duration` only affects completed calls (the others have no
 meaningful duration to control), accepts `s`/`m` suffixes or bare
 seconds, and `0` disables it in favor of the old passage-based variety.
